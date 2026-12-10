@@ -20,7 +20,8 @@ fn find<'a>(mails: &'a [Previewed], id: &str) -> &'a Previewed {
 
 #[tokio::test]
 async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail() {
-    let fake = Fake::new(fixtures("first"));
+    let all = ["first", "second", "fresh", "classes"].into_iter().flat_map(fixtures).collect();
+    let fake = Fake::new(all);
     let mails = run(&fake, &Config::default()).await.unwrap();
     let labels: Vec<_> = mails.iter().map(|mail| mail.decision.label.clone()).collect();
     let expected: Vec<_> = fake.fixtures.iter().map(|fixture| fixture.expect.clone()).collect();
@@ -147,7 +148,7 @@ async fn a_rate_limit_is_waited_out_and_the_mail_still_gets_its_answer() {
             if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 (429, json!({ "success": false, "errors": [{ "code": 3040, "message": "slow down" }] }))
             } else {
-                (200, answers(asked, "customer", "conversation", 0.9))
+                (200, answers(asked, "customer", "conversation", [0.9, 0.02, 0.02]))
             }
         }
     });
@@ -164,4 +165,29 @@ async fn a_used_up_daily_allowance_stops_at_once_and_is_not_retried() {
     let failure = run(&fake, &Config::default()).await.unwrap_err();
     assert_eq!(failure, Failure::Clef(ClefError::AllowanceUsedUp));
     assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn money_mail_from_a_customer_is_ekonomi_and_stays_in_the_inbox() {
+    let fake = Fake::new(fixtures("classes"));
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    for id in ["g01", "g02", "g07"] {
+        let decision = &find(&mails, id).decision;
+        assert_eq!(decision.label.as_deref(), Some("ekonomi"), "{id}");
+        assert_eq!(decision.action, Some(Action::Label), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_written_reply_is_never_offered_as_a_calendar_message() {
+    let fake = Fake::new(fixtures("classes"));
+    run(&fake, &Config::default()).await.unwrap();
+    let asked = fake.asked.lock().unwrap();
+    let offered = |subject: &str| -> Vec<String> {
+        let body = asked.iter().find(|body| body["state"]["subject"] == subject).unwrap();
+        body["questions"]["what"]["criteria"].as_object().unwrap().keys().cloned().collect()
+    };
+    assert!(!offered("Re: Tid för intervju").contains(&"meeting".to_owned()));
+    assert!(!offered("Sv: Samtal nästa vecka").contains(&"meeting".to_owned()));
+    assert!(offered("Din export är klar").contains(&"meeting".to_owned()));
 }

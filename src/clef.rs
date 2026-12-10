@@ -41,30 +41,26 @@ const WHO: [(&str, &str); 7] = [
     ("stranger", "A person who is none of the others."),
 ];
 
-const WHAT: [(&str, &str); 8] = [
-    (
-        "invoice",
-        "An invoice, receipt, payment reminder, expense, salary, tax or bank message, or a request for bookkeeping papers.",
-    ),
+const WHAT: [(&str, &str); 7] = [
     (
         "meeting",
         "An automatic message from a calendar system: an invitation, or its acceptance, decline, change, cancellation or proposed new time. A person writing about when to meet is a conversation.",
     ),
     (
-        "assignment",
-        "A request for consultants for an assignment, or news about one: descriptions, call-offs, deadlines, that it was filled, and a portal's list of new assignments.",
+        "inquiry",
+        "A company asking us for help for its own needs: consultants, a project, a quote, or a first talk about buying.",
     ),
     (
-        "profile",
-        "A job application, or an offer of an available consultant from the consultant or their firm: CVs, profiles, availability.",
+        "assignment",
+        "An assignment for suppliers to answer, from a broker, a portal or a procurement office, or news about one: descriptions, call-offs, deadlines, that it was filled, and digests of open assignments.",
     ),
     (
         "newsletter",
-        "A newsletter, advertisement, offer or event invitation written for many recipients.",
+        "A newsletter, product update, advertisement, offer or event invitation written for many recipients.",
     ),
     (
         "notification",
-        "An automatic message about something that happened in a tool or account: activity, comments, codes, alerts, reminders, deliveries.",
+        "An automatic message about something that happened in a tool or account: activity, mentions, comments, codes, alerts, reminders, deliveries.",
     ),
     (
         "pitch",
@@ -89,6 +85,8 @@ struct Answers {
     who: Option<Choice<Who>>,
     what: Option<Choice<What>>,
     needs_me: Noul,
+    money: Noul,
+    recruiting: Noul,
 }
 
 #[derive(Deserialize)]
@@ -131,11 +129,35 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
         questions.insert("who".into(), choice("Who sent this mail?", &offered));
     }
     if settled.what.is_none() {
-        questions.insert("what".into(), choice("What kind of mail is this?", &WHAT));
+        let offered: Vec<_> =
+            WHAT.iter().filter(|(key, _)| !mail.is_reply || *key != "meeting").copied().collect();
+        questions.insert("what".into(), choice("What kind of mail is this?", &offered));
     }
+    questions.insert(
+        "money".into(),
+        json!({
+            "type": "noul",
+            "instructions": "Is this mail itself money paperwork: an invoice, receipt, payment notice or reminder, expense claim, salary, tax or bank message?",
+            "criteria": {
+                "true": "The mail is or carries such a document or notice, or asks for bookkeeping papers. It counts also when an automatic system or a customer sent it.",
+                "false": "Anything else, also a person discussing prices, offers, contracts or a disputed invoice.",
+            },
+        }),
+    );
     questions.insert(
         "needs_me".into(),
         json!({ "type": "noul", "instructions": "Does the recipient need to read or act on this mail?" }),
+    );
+    questions.insert(
+        "recruiting".into(),
+        json!({
+            "type": "noul",
+            "instructions": "Is this mail about recruiting for our own company or about a consultant offered to us: a job application, a CV or profile, a candidate's own message, or a recruitment system's notice?",
+            "criteria": {
+                "true": "It is from or about an applicant, a candidate or an offered consultant, also when a recruitment system sends it or a colleague forwards it.",
+                "false": "Anything else, also a customer or a broker asking us for consultants.",
+            },
+        }),
     );
     json!({
         "model": model.name(),
@@ -192,6 +214,17 @@ impl Clef {
             (None, Some(answer)) => answer.top(),
             (None, None) => return Err(ClefError::Unreadable),
         };
-        Ok((Seen { who, p_who, what, p_what, needs_me: answers.needs_me.noul }, usage.input_tokens))
+        Ok((
+            Seen {
+                who,
+                p_who,
+                what,
+                p_what,
+                needs_me: answers.needs_me.noul,
+                money: answers.money.noul,
+                recruiting: answers.recruiting.noul,
+            },
+            usage.input_tokens,
+        ))
     }
 }

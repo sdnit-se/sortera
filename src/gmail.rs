@@ -135,7 +135,8 @@ fn to_mail(message: Message, me: &str) -> Mail {
         recipients: to.len() + cc.len(),
         subject: header("subject").to_owned(),
         date: header("date").to_owned(),
-        is_reply: !header("in-reply-to").is_empty(),
+        is_reply: !header("in-reply-to").is_empty()
+            || ["re:", "sv:"].iter().any(|prefix| lower("subject").starts_with(prefix)),
         signals: Signals {
             list: !header("list-id").is_empty()
                 || !header("list-unsubscribe").is_empty()

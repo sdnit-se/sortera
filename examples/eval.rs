@@ -89,7 +89,7 @@ async fn main() {
             Some("clef-flash") => vec![Model::ClefFlash],
             _ => vec![Model::ClefFlash, Model::Clef],
         };
-    let sets = option("--sets").unwrap_or_else(|| "first,second,fresh".to_owned());
+    let sets = option("--sets").unwrap_or_else(|| "first,second,fresh,classes".to_owned());
     let (account, token) = secrets();
     let cache: BTreeMap<String, Value> = std::fs::read_to_string(CACHE)
         .ok()
@@ -124,7 +124,7 @@ async fn main() {
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
     let mut details = Vec::new();
     let mut dump = String::from(
-        "set\tmodel\tid\texpect\tlabel\twho\tp_who\twhat\tp_what\tneeds_me\theld\tmay_move\tmoved\n",
+        "set\tmodel\tid\texpect\tlabel\twho\tp_who\twhat\tp_what\tneeds_me\tmoney\trecruiting\theld\tmay_move\tmoved\n",
     );
     for set in sets.split(',') {
         for model in &models {
@@ -176,7 +176,7 @@ async fn main() {
                 }
                 if decision.label != fixture.expect || may_move != did_move {
                     misses.push(format!(
-                        "  {}: {} → {} ({:?} {:.2}, {:?} {:.2}, needs {:.2}, held {:?}{})",
+                        "  {}: {} → {} ({:?} {:.2}, {:?} {:.2}, needs {:.2}, money {:.2}, recruiting {:.2}, held {:?}{})",
                         fixture.id,
                         fixture.expect.as_deref().unwrap_or("-"),
                         decision.label.as_deref().unwrap_or("-"),
@@ -185,12 +185,14 @@ async fn main() {
                         decision.what,
                         decision.p_what,
                         decision.needs_me,
+                        decision.money,
+                        decision.recruiting,
                         decision.held,
                         if may_move && !did_move { ", should move" } else { "" },
                     ));
                 }
                 dump.push_str(&format!(
-                    "{set}\t{}\t{}\t{}\t{}\t{:?}\t{:.3}\t{:?}\t{:.3}\t{:.3}\t{:?}\t{may_move}\t{did_move}\n",
+                    "{set}\t{}\t{}\t{}\t{}\t{:?}\t{:.3}\t{:?}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:?}\t{may_move}\t{did_move}\n",
                     model.name(),
                     fixture.id,
                     fixture.expect.as_deref().unwrap_or("-"),
@@ -200,6 +202,8 @@ async fn main() {
                     decision.what,
                     decision.p_what,
                     decision.needs_me,
+                    decision.money,
+                    decision.recruiting,
                     decision.held,
                 ));
             }

@@ -53,7 +53,7 @@ pub struct Fake {
     pub asked: Arc<Mutex<Vec<Value>>>,
 }
 
-pub fn answers(asked: &Value, who: &str, what: &str, needs_me: f64) -> Value {
+pub fn answers(asked: &Value, who: &str, what: &str, flags: [f64; 3]) -> Value {
     let choice = |question: &str, chosen: &str| {
         let keys: Vec<&String> = asked["questions"][question]["criteria"]
             .as_object()
@@ -72,7 +72,9 @@ pub fn answers(asked: &Value, who: &str, what: &str, needs_me: f64) -> Value {
     for (question, value) in [
         ("who", choice("who", who)),
         ("what", choice("what", what)),
-        ("needs_me", json!({ "type": "noul", "noul": needs_me })),
+        ("needs_me", json!({ "type": "noul", "noul": flags[0] })),
+        ("money", json!({ "type": "noul", "noul": flags[1] })),
+        ("recruiting", json!({ "type": "noul", "noul": flags[2] })),
     ] {
         if asked["questions"].get(question).is_some() {
             given.insert(question.to_owned(), value);
@@ -81,17 +83,17 @@ pub fn answers(asked: &Value, who: &str, what: &str, needs_me: f64) -> Value {
     json!({ "success": true, "result": { "answers": given, "usage": { "input_tokens": 500, "output_tokens": 0 } } })
 }
 
-pub fn expected(label: Option<&str>) -> (&'static str, &'static str, f64) {
+pub fn expected(label: Option<&str>) -> (&'static str, &'static str, [f64; 3]) {
     match label {
-        Some("kunder") => ("customer", "conversation", 0.9),
-        Some("uppdrag") => ("broker", "assignment", 0.8),
-        Some("kandidater") => ("candidate", "profile", 0.9),
-        Some("moten") => ("stranger", "meeting", 0.8),
-        Some("ekonomi") => ("vendor", "invoice", 0.8),
-        Some("aviseringar") => ("service", "notification", 0.6),
-        Some("nyhetsbrev") => ("vendor", "newsletter", 0.05),
-        Some("saljmail") => ("stranger", "pitch", 0.2),
-        _ => ("private", "conversation", 0.9),
+        Some("kunder") => ("customer", "conversation", [0.9, 0.02, 0.02]),
+        Some("uppdrag") => ("broker", "assignment", [0.8, 0.02, 0.02]),
+        Some("kandidater") => ("service", "notification", [0.9, 0.02, 0.95]),
+        Some("moten") => ("stranger", "meeting", [0.8, 0.02, 0.02]),
+        Some("ekonomi") => ("service", "notification", [0.6, 0.95, 0.02]),
+        Some("aviseringar") => ("service", "notification", [0.6, 0.02, 0.02]),
+        Some("nyhetsbrev") => ("vendor", "newsletter", [0.05, 0.02, 0.02]),
+        Some("saljmail") => ("stranger", "pitch", [0.2, 0.02, 0.02]),
+        _ => ("private", "conversation", [0.9, 0.02, 0.02]),
     }
 }
 
@@ -106,8 +108,8 @@ impl Fake {
                     .iter()
                     .find(|fixture| Some(fixture.subject.as_str()) == subject)
                     .and_then(|fixture| fixture.expect.as_deref());
-                let (who, what, needs_me) = expected(label);
-                (200, answers(asked, who, what, needs_me))
+                let (who, what, flags) = expected(label);
+                (200, answers(asked, who, what, flags))
             }),
             broken: None,
             bare: false,

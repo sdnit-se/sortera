@@ -21,7 +21,7 @@ fn mail(signals: Signals) -> Mail {
 }
 
 fn saw(who: Who, what: What) -> Seen {
-    Seen { who, p_who: 0.95, what, p_what: 0.95, needs_me: 0.1 }
+    Seen { who, p_who: 0.95, what, p_what: 0.95, needs_me: 0.1, money: 0.02, recruiting: 0.02 }
 }
 
 fn stranger() -> Facts {
@@ -55,7 +55,10 @@ const BULK: Signals = Signals {
 fn who_sent_a_mail_and_what_it_is_give_its_label() {
     for (who, what, expected) in [
         (Who::Customer, What::Conversation, Some("kunder")),
-        (Who::Customer, What::Invoice, Some("kunder")),
+        (Who::Customer, What::Invoice, Some("ekonomi")),
+        (Who::Colleague, What::Profile, Some("kandidater")),
+        (Who::Stranger, What::Inquiry, Some("kunder")),
+        (Who::Broker, What::Inquiry, Some("uppdrag")),
         (Who::Customer, What::Meeting, Some("moten")),
         (Who::Customer, What::Newsletter, Some("nyhetsbrev")),
         (Who::Vendor, What::Invoice, Some("ekonomi")),
@@ -81,12 +84,15 @@ fn who_sent_a_mail_and_what_it_is_give_its_label() {
 fn an_answer_the_model_is_unsure_of_is_not_used() {
     let config = Config::default();
     let plain = mail(Signals::default());
+    let label = |config: &Config, seen| decide(config, &plain, &stranger(), seen).label;
     let unsure_who = Seen { p_who: 0.69, ..saw(Who::Customer, What::Pitch) };
-    assert_eq!(decide(&config, &plain, &stranger(), unsure_who).label.as_deref(), Some("saljmail"));
-    let unsure_what = Seen { p_what: 0.64, ..saw(Who::Stranger, What::Meeting) };
-    assert_eq!(decide(&config, &plain, &stranger(), unsure_what).label, None);
+    assert_eq!(label(&config, unsure_who).as_deref(), Some("saljmail"));
+    let unsure_what = Seen { p_what: 0.49, ..saw(Who::Stranger, What::Meeting) };
+    assert_eq!(label(&config, unsure_what), None);
+    let perhaps_recruiting = Seen { recruiting: 0.6, ..saw(Who::Stranger, What::Conversation) };
+    assert_eq!(label(&config, perhaps_recruiting), None);
     let clef = Config { model: Model::Clef, ..Config::default() };
-    assert_eq!(decide(&clef, &plain, &stranger(), unsure_what).label.as_deref(), Some("moten"));
+    assert_eq!(label(&clef, perhaps_recruiting).as_deref(), Some("kandidater"));
 }
 
 #[test]
@@ -148,11 +154,34 @@ fn without_bulk_headers_a_mail_leaves_only_on_strong_evidence() {
     );
     let from_a_service = saw(Who::Service, What::Notification);
     assert_eq!(outcome(bare, &stranger(), from_a_service, false), (Some(Action::SkipInbox), None));
-    let from_a_person = saw(Who::Stranger, What::Notification);
+    let surely_automatic = saw(Who::Stranger, What::Notification);
     assert_eq!(
-        outcome(bare, &stranger(), from_a_person, false),
+        outcome(bare, &stranger(), surely_automatic, false),
+        (Some(Action::SkipInbox), None)
+    );
+    let maybe_a_person = Seen { p_what: 0.84, ..surely_automatic };
+    assert_eq!(
+        outcome(bare, &stranger(), maybe_a_person, false),
         (Some(Action::Label), Some(Held::Unproven))
     );
+}
+
+#[test]
+fn money_mail_is_ekonomi_whoever_sent_it_and_never_leaves_the_inbox() {
+    let config = Config::default();
+    let automatic = mail(Signals { automated: true, ..BULK });
+    for who in [Who::Customer, Who::Service, Who::Colleague, Who::Candidate] {
+        let seen = Seen { money: 0.5, ..saw(who, What::Notification) };
+        let decision = decide(&config, &automatic, &stranger(), seen);
+        assert_eq!(decision.label.as_deref(), Some("ekonomi"), "{who:?}");
+        assert_eq!(decision.action, Some(Action::Label));
+    }
+    let perhaps_money = Seen { money: 0.3, ..saw(Who::Service, What::Notification) };
+    let decision = decide(&config, &automatic, &stranger(), perhaps_money);
+    assert_eq!(decision.label.as_deref(), Some("aviseringar"));
+    assert_eq!((decision.action, decision.held), (Some(Action::Label), Some(Held::Money)));
+    let not_money = Seen { money: 0.29, ..perhaps_money };
+    assert_eq!(decide(&config, &automatic, &stranger(), not_money).action, Some(Action::SkipInbox));
 }
 
 #[test]

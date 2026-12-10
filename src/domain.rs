@@ -36,6 +36,7 @@ pub enum Who {
 pub enum What {
     Invoice,
     Meeting,
+    Inquiry,
     Assignment,
     Profile,
     Newsletter,
@@ -130,6 +131,8 @@ pub struct Seen {
     pub what: What,
     pub p_what: f64,
     pub needs_me: f64,
+    pub money: f64,
+    pub recruiting: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,6 +144,7 @@ pub struct Settled {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Held {
+    Money,
     Known,
     Reply,
     Needed,
@@ -157,6 +161,8 @@ pub struct Decision {
     pub what: What,
     pub p_what: f64,
     pub needs_me: f64,
+    pub money: f64,
+    pub recruiting: f64,
     pub label: Option<String>,
     pub action: Option<Action>,
     pub held: Option<Held>,
@@ -166,7 +172,11 @@ pub struct Decision {
 pub struct Limits {
     pub who: f64,
     pub what: f64,
+    pub sure: f64,
     pub needs_me: f64,
+    pub money: f64,
+    pub money_holds: f64,
+    pub recruiting: f64,
 }
 
 impl Model {
@@ -178,9 +188,18 @@ impl Model {
     }
 
     pub const fn limits(self) -> Limits {
-        match self {
-            Self::ClefFlash => Limits { who: 0.7, what: 0.65, needs_me: 0.3 },
-            Self::Clef => Limits { who: 0.7, what: 0.57, needs_me: 0.3 },
+        let recruiting = match self {
+            Self::ClefFlash => 0.7,
+            Self::Clef => 0.5,
+        };
+        Limits {
+            who: 0.7,
+            what: 0.5,
+            sure: 0.85,
+            needs_me: 0.3,
+            money: 0.5,
+            money_holds: 0.3,
+            recruiting,
         }
     }
 }
@@ -193,6 +212,8 @@ impl Settled {
             what: What::Meeting,
             p_what: 1.0,
             needs_me: 1.0,
+            money: 0.0,
+            recruiting: 0.0,
         })
     }
 }
@@ -218,7 +239,14 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
 pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decision {
     let limits = config.model.limits();
     let who = (seen.p_who >= limits.who).then_some(seen.who);
-    let what = (seen.p_what >= limits.what).then_some(seen.what);
+    let what = if seen.money >= limits.money {
+        Some(What::Invoice)
+    } else if seen.recruiting >= limits.recruiting {
+        Some(What::Profile)
+    } else {
+        (seen.p_what >= limits.what).then_some(seen.what)
+    };
+    let surely_automatic = what == Some(What::Notification) && seen.p_what >= limits.sure;
     let label = config
         .rules
         .iter()
@@ -231,11 +259,13 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
     let bulk = mail.signals.list || mail.signals.automated || mail.signals.no_reply;
     let held = match label {
         Some(label) if label.action.moves() => {
-            if facts.sender != Sender::Unknown {
+            if seen.money >= limits.money_holds {
+                Some(Held::Money)
+            } else if facts.sender != Sender::Unknown {
                 Some(Held::Known)
             } else if mail.is_reply {
                 Some(Held::Reply)
-            } else if bulk || who == Some(Who::Service) {
+            } else if bulk || who == Some(Who::Service) || surely_automatic {
                 None
             } else if what != Some(What::Newsletter) {
                 Some(Held::Unproven)
@@ -255,6 +285,8 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         what: seen.what,
         p_what: seen.p_what,
         needs_me: seen.needs_me,
+        money: seen.money,
+        recruiting: seen.recruiting,
         label: label.map(|label| label.key.clone()),
         action: label.map(|label| if held.is_some() { Action::Label } else { label.action }),
         held,
@@ -265,16 +297,18 @@ pub fn default_rules() -> Vec<Rule> {
     let rule = |who, what, label: Option<&str>| Rule { who, what, label: label.map(str::to_owned) };
     vec![
         rule(Some(Who::Private), None, None),
+        rule(None, Some(What::Invoice), Some("ekonomi")),
         rule(None, Some(What::Meeting), Some("moten")),
+        rule(Some(Who::Colleague), Some(What::Profile), Some("kandidater")),
         rule(Some(Who::Colleague), None, None),
         rule(None, Some(What::Newsletter), Some("nyhetsbrev")),
         rule(None, Some(What::Notification), Some("aviseringar")),
         rule(Some(Who::Customer), None, Some("kunder")),
-        rule(None, Some(What::Invoice), Some("ekonomi")),
         rule(Some(Who::Candidate), None, Some("kandidater")),
         rule(None, Some(What::Profile), Some("kandidater")),
         rule(Some(Who::Broker), None, Some("uppdrag")),
         rule(None, Some(What::Assignment), Some("uppdrag")),
+        rule(None, Some(What::Inquiry), Some("kunder")),
         rule(None, Some(What::Pitch), Some("saljmail")),
     ]
 }
