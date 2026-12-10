@@ -1,0 +1,5 @@
+{
+  "src": { "lines": 1500, "files": 10, "fileLines": 400 },
+  "tools": { "lines": 250 },
+  "dependencies": 4
+}

@@ -1,0 +1,16 @@
+[tools]
+node = "26.13.1"
+bun = "1.4.4"
+
+[tasks.check]
+description = "Everything a change must pass: size, types, lint, tests"
+run = [
+  "node tools/budget.ts",
+  "bun x tsc --noEmit",
+  "bun x oxlint --deny-warnings src test tools",
+  "node --test 'test/*.test.ts'",
+]
+
+[tasks.eval]
+description = "Run the fixture mails through the real Clef and print the results table"
+run = "node --env-file=${SORTERA_ENV:-$HOME/private/sortera/cloudflare.env} tools/eval.ts"
