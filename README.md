@@ -1,77 +1,146 @@
 # Sortera
 
-Sortera labels and tidies a person's Gmail with Cloudflare's decision model Clef. This first slice previews a mailbox: it reads the latest mails' headers and Gmail's snippet, asks Clef which label fits, and says what it would do. It cannot change Gmail. The source holds no call that writes, and a test fails if one appears.
+Sortera labels and tidies a person's Gmail with Cloudflare's decision model Clef. This slice previews a mailbox: it reads the latest mails' headers and Gmail's snippet, decides a label for each, and says what it would do. It cannot change Gmail and reads no mail body. The source holds no call that could, and tests fail if one appears.
 
-The design is in `mail-organizer-design.md`, kept outside this repository for now.
+It is written in Rust and is the small reference for Shebang's other Rust servers. The conventions are in `rust-architecture.md` and the product design in `mail-organizer-design.md`, both kept outside this repository for now.
 
 ## Run it
 
 ```sh
-mise install && bun install
-mise run check   # size budget, types, lint, tests; needs no network and no account
-mise run eval    # the fixture mails through the real Clef; prints the table below
+mise install
+mise run check   # format, lints, tests and the size budget; needs no network and no account
+mise run eval    # the fixture mails through the real Clef; prints the results table
 ```
 
-`mise run eval` reads `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` from the file `SORTERA_ENV` names, by default `~/private/sortera/cloudflare.env`. It makes 214 calls. `node tools/eval.ts 300` sends 300 requests at once to find the rate limit.
+- `mise run eval` reads `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` from the environment, or from the file `SORTERA_ENV` names, by default `~/private/sortera/cloudflare.env`.
+- `--model clef` or `SORTERA_MODEL=clef` runs one model. `--sets fresh` runs one set. `--bare` strips the bulk-mail headers from every fixture. `--fresh-answers` ignores the answers cached under `target/`.
+- The server reads its settings from the environment: `SORTERA_LISTEN`, `GMAIL_ACCESS_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and optionally `GMAIL_API_URL`, `CLOUDFLARE_API_URL` and `SCOPE_CONTEXT_URL`. A secret may come as `NAME_FILE`.
 
 ## What is here
 
 | File | What it holds |
 |---|---|
-| `src/domain.ts` | The labels, the default set in Swedish, the thresholds, and `decide()`, the one pure function that turns Clef's answer into a decision |
-| `src/clef.ts` | The state sent to the model, the two questions asked, and the pacing: a rate limit is waited out, a used-up daily allowance stops at once |
-| `src/gmail.ts` | A read-only Gmail client: profile, list, and one mail's headers and snippet |
-| `src/work.ts` | `preview()` |
-| `src/api.ts` | The tools `config.get` and `preview`, served as MCP 2026-07-28 |
-| `test/` | A fake Gmail that speaks Gmail's wire format, a fake Clef, and 107 synthetic mails in three sets |
-| `tools/` | `budget.ts` holds the size ceilings in `budget.json`. `eval.ts` measures Clef |
+| `src/domain.rs` | The types, the default labels and rules, `settle()` and `decide()`: pure functions from facts and answers to a decision |
+| `src/gmail.rs` | A read-only Gmail client, and what the headers say about a mail |
+| `src/clef.rs` | The state and the questions sent to Clef, and its answer |
+| `src/pace.rs` | Waits out a rate limit; stops at once on a used-up daily allowance |
+| `src/work.rs` | `preview()` |
+| `src/ops.rs` | One definition per operation, served as MCP 2026-07-28 tools and as `POST /api/<name>` |
+| `src/api.rs` | The operations `config.get` and `preview`, and the refusal codes |
+| `src/main.rs` | Settings from the environment, then serve |
+| `tests/it/` | One test binary. A local server fakes Gmail's, Clef's and Scope's wire formats |
+| `examples/eval.rs` | Measures Clef on 107 synthetic mails in three sets |
 
-Clef is reached through Effect's `DecisionModel` and `@effect/ai-cloudflare`, so this repository holds no HTTP code for it.
+## How a mail gets its label
+
+1. **Headers and the CRM speak first.** They settle what they can, and the model is not asked about it.
+   - The CRM says a sender is a customer, a prospect, a candidate or a colleague. A partner narrows the question to two answers.
+   - `Auto-Submitted` or a no-reply address makes the sender a service. The mailbox's own domain makes them a colleague.
+   - A calendar file in the headers makes the mail a meeting, with no model call at all.
+   - `List-Id`, `List-Unsubscribe` and `Precedence: bulk` mark bulk mail.
+2. **Clef answers up to three questions in one call:** who sent it, what it is, and whether the reader needs to read or act on it.
+3. **A rule table gives the label.** Each rule matches on who and what, and the first match wins. The table is data in the configuration, so a mailbox or an agent can change it.
+
+   | Who | What | Label |
+   |---|---|---|
+   | private | any | none |
+   | any | meeting | Möten |
+   | colleague | any | none |
+   | any | newsletter | Nyhetsbrev |
+   | any | notification | Aviseringar |
+   | customer | any | Kunder |
+   | any | invoice | Ekonomi |
+   | candidate | any | Kandidater |
+   | any | profile | Kandidater |
+   | broker | any | Uppdrag |
+   | any | assignment | Uppdrag |
+   | any | pitch | Säljmail |
+
+4. **A mail leaves the inbox only when all of this holds:** its label is set to move mail, the CRM does not know the sender, it is not a reply, and there is proof it is bulk. Proof is a bulk header, a no-reply address, or a sender the model is sure is a service. A newsletter with none of those may still leave if the reader clearly does not need it.
+
+**An answer below the model's floor is not used.** The floors sit beside the model choice in `Model::limits()`.
 
 ## Results on synthetic mail, 10 December 2026
 
-No real mailbox was read. Every mail is made up, in Swedish and English, with the label a seller would expect.
+No real mailbox was read. Every mail is made up, in Swedish and English, with the label a seller would expect. There are three sets: 65, 24 and 18 mails.
 
-- **First set, 65 mails:** used to set the wording and the thresholds.
-- **Second set, 24 mails:** written after that. Its misses led to clearer label descriptions.
-- **Fresh set, 18 mails:** written after the descriptions changed, and run once. It is the clean number. It leans on the hard cases, where who wrote a mail and what it is about point to different labels.
+**Read these numbers as tuned, not blind.** The questions and the rule table were shaped while looking at all three sets. The floors were fitted on the first set only. The honest grade is a set written by someone else.
 
-Full preview path with the settings in this repository: 0.60 to label, 0.80 to move, 0.20 at most on "a person wrote this to me".
+Full preview path, fresh Clef answers, the settings in this repository:
 
-| Mails | Model | Count | Top choice right | Outcome right | Left unsure | Wrong label | Moved | Wrongly moved | Latency p50 / p95 | Tokens per mail | Cost per 1,000 | 429s |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| first | clef | 65 | 61 | 60 | 5 | 0 | 10 of 13 | 0 | 203 / 522 ms | 849 | $0.204 | 0 |
-| first | clef-flash | 65 | 59 | 58 | 5 | 2 | 7 of 13 | 0 | 361 / 737 ms | 849 | $0.032 | 0 |
-| second | clef | 24 | 24 | 22 | 2 | 0 | 4 of 6 | 0 | 200 / 370 ms | 847 | $0.203 | 0 |
-| second | clef-flash | 24 | 22 | 18 | 5 | 1 | 0 of 6 | 0 | 395 / 896 ms | 847 | $0.032 | 0 |
-| **fresh** | **clef** | 18 | 17 | 14 | 4 | 0 | 1 of 3 | 0 | 198 / 497 ms | 848 | $0.204 | 0 |
-| **fresh** | **clef-flash** | 18 | 17 | 15 | 3 | 0 | 0 of 3 | 0 | 347 / 591 ms | 848 | $0.032 | 0 |
-
-Right per label, all three sets together (107 mails):
-
-| Model | Kunder | Uppdrag | Kandidater | Möten | Ekonomi | Aviseringar | Nyhetsbrev | Säljmail | No label | All |
+| Mails | Model | Count | Outcome right | Left unsure | Wrong label | Moved | Wrongly moved | Latency p50 / p95 | Tokens per mail | Cost per 1,000 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| clef | 11/15 | 11/12 | 8/11 | 9/10 | 10/12 | 13/13 | 11/11 | 9/9 | 14/14 | 96/107 |
-| clef-flash | 10/15 | 11/12 | 10/11 | 9/10 | 12/12 | 10/13 | 7/11 | 8/9 | 14/14 | 91/107 |
+| first | clef-flash | 65 | 63 | 2 | 0 | 13 of 13 | 0 | 131 / 221 ms | 766 | $0.029 |
+| first | clef | 65 | 63 | 2 | 0 | 13 of 13 | 0 | 177 / 387 ms | 766 | $0.184 |
+| second | clef-flash | 24 | 24 | 0 | 0 | 6 of 6 | 0 | 136 / 277 ms | 788 | $0.030 |
+| second | clef | 24 | 24 | 0 | 0 | 6 of 6 | 0 | 216 / 358 ms | 788 | $0.189 |
+| fresh | clef-flash | 18 | 18 | 0 | 0 | 3 of 3 | 0 | 127 / 454 ms | 733 | $0.028 |
+| fresh | clef | 18 | 18 | 0 | 0 | 3 of 3 | 0 | 172 / 487 ms | 733 | $0.176 |
 
-- **Outcome right** counts a mail that got its expected label, or correctly got none. Every clef miss is a mail left unsure, never a wrong label.
+All 107 mails, against the targets and against the earlier setup:
+
+| Setup | Model | Outcome right | Left unsure | Wrong label | Movable mails moved | Wrongly moved |
+|---|---|---|---|---|---|---|
+| Target | both | at least 97 % | at most 3 % | | at least 90 % | 0 |
+| **Now: facts, who and what, rule table** | **clef-flash** | **105 (98.1 %)** | **2 (1.9 %)** | **0** | **22 of 22** | **0** |
+| | **clef** | **105 (98.1 %)** | **2 (1.9 %)** | **0** | **22 of 22** | **0** |
+| The same with bulk headers stripped | clef-flash | 104 (97.2 %) | 3 (2.8 %) | 0 | 20 of 22 (91 %) | 0 |
+| | clef | 107 (100 %) | 0 | 0 | 22 of 22 | 0 |
+| Before: one label question with a threshold | clef-flash | 91 (85 %) | 13 (12 %) | 3 | 7 of 22 | 0 |
+| | clef | 96 (90 %) | 11 (10 %) | 0 | 15 of 22 | 0 |
+
+Right per label, all 107 mails:
+
+| Model | Kunder | Uppdrag | Kandidater | Möten | Ekonomi | Aviseringar | Nyhetsbrev | Säljmail | No label |
+|---|---|---|---|---|---|---|---|---|---|
+| clef-flash | 14/15 | 11/12 | 11/11 | 10/10 | 12/12 | 13/13 | 11/11 | 9/9 | 14/14 |
+| clef | 15/15 | 12/12 | 11/11 | 9/10 | 11/12 | 13/13 | 11/11 | 9/9 | 14/14 |
+
+- **Outcome right** counts a mail that got its expected label, or correctly got none. **Left unsure** is a mail that should have a label and got none.
 - **Moved** is out of the mails that may leave the inbox: notifications and newsletters from senders the CRM does not know.
-- **Cost** is tokens per mail times the listed price, $0.24 and $0.038 per million input tokens.
-- **Latency** is the whole HTTPS round trip from a machine in Sweden.
-- **429s** is at about 1,100 requests a minute, five at a time.
+- **Cost** is tokens per mail times the listed price, $0.24 and $0.038 per million input tokens. **Latency** is the HTTPS round trip from a machine in Sweden.
+- No call was rate limited, at five at a time.
 
-### What the runs showed
+### The floors, and how they were chosen
 
-1. **Swedish works.** English instructions gave the same result as Swedish ones on the first set.
-2. **clef gave no wrong label and moved no mail wrongly,** on any set, with these settings. On the fresh set it left 4 of 15 labelled mails unsure, though its top choice was right for 17 of 18. So the label threshold is cautious, not wrong.
-3. **Clef's probabilities stop near 0.93.** The design's thresholds, 0.75 and 0.90, left a third of the mails unsure and moved 2 of 13. They are now 0.60 and 0.80.
-4. **Tidying is cautious on unseen mail.** clef moved 10 of 13 on the first set but 5 of 9 on the two later ones. Bulk mail scored at most 0.07 on "a person wrote this to me", so that question is a strong second check.
-5. **Label descriptions are the lever.** With the first descriptions, clef gave 3 wrong labels in the second set, each an overlap between who and what: a customer writing about an interview, a candidate answering about an opportunity, a school moving a parents' meeting. The clearer descriptions removed them, and the fresh set, built on such overlaps, got none wrong.
-6. **clef over clef-flash.** Over all 107 mails clef got 96 right with 0 wrong labels and moved 15 of 22. clef-flash got 91 right with 3 wrong labels and moved 7 of 22. On the fresh set alone the two are level. clef-flash was not faster from here.
-7. **Reading more of the mail did not pay.** With the first descriptions, asking again with the mail text labelled 52 of 57 against 50 with the snippet, for half as many tokens again. It was removed. Sortera reads no mail body. These mails are short, so this needs a second look on real mail.
-8. **Rate limit:** none in normal use. Sent all at once, clef answered 894 of 1,000 and clef-flash 298 of 1,000; the rest got 429.
-9. **A used-up allowance looks like a rate limit.** On the free plan the 10,000 neurons a day ran out during these runs. Cloudflare answers that with a 429 and code 4006. `paced` in `src/clef.ts` stops on it at once, and waits out any other 429. The account is on Workers Paid since 10 December.
+| Floor | clef-flash | clef | How |
+|---|---|---|---|
+| A "who" answer counts from | 0.70 | 0.70 | On the first set any value from 0.60 to 0.80 gives clef-flash the same outcome, and 0.60 to 0.70 gives clef the same. 0.70 is inside both |
+| A "what" answer counts from | 0.65 | 0.57 | Midway between the highest answer that gives a wrong label and the lowest answer a right label needs: 0.62 and 0.66 for clef-flash, 0.54 and 0.64 for clef |
+| Without bulk headers, a newsletter leaves when "the reader needs this" is at most | 0.30 | 0.30 | Newsletters scored at most 0.15. Private mass mail, such as a preschool's letter, scored 0.49 and up |
+
+### What to know before trusting the numbers
+
+1. **clef-flash's "what" floor sits in a gap of 0.04.** One unseen mail can fall on the wrong side. clef's gap is 0.10.
+2. **Every movable fixture carries a bulk header,** as real bulk mail does. The stripped run shows the model-only path: clef-flash then moves 20 of 22.
+3. **The four misses:** an unknown company asking for help (clef-flash is unsure who it is), a portal's digest of assignments, a booking service's notice and an approved expense. Each got no label, never a wrong one.
+4. **The calendar signal is not checked against real Gmail.** It reads `Content-Type`, `Content-Class` and `Sender`. Whether Gmail's metadata shows a calendar part there needs one look at a real mailbox. Until then the model recognises meeting mail, 19 of 20 times here.
+5. **A question about "many recipients" was tried and removed.** Newsletters without list headers scored 0.25 to 0.36 on it, so it proved nothing.
+6. **Labels described in free text are not built.** A label today is a row in the rule table. A label that only a description can define needs one more question, and comes with the settings page.
+
+## Size, build and runtime
+
+| | Rust, this commit | TypeScript, before |
+|---|---|---|
+| Source lines | 1,290 in 9 files | 498 in 5 files |
+| Test and tool lines | 1,052 | 631 |
+| Direct dependencies | 10 | 2, on Node with 18 packages installed |
+| Cold debug build | 86 s | none |
+| One-line edit, debug | 2.6 s | none |
+| Cold release build | 154 s | none |
+| Release binary | 9.7 MB | none |
+| Memory at idle | 8.7 MB | 159 MB |
+| Memory after 200 previews of 65 mails, 8 at a time | 19.7 MB | 267 MB |
+| CPU per preview of 65 mails | 5.0 ms, with 133 real HTTP calls | 9.2 ms, with none |
+| CPU at idle, 10 s | 0 ms | not measured |
+
+- **Builds** were timed with the compile cache off and six jobs, on a machine other builds were loading. They are upper bounds.
+- **Memory and CPU** are of the release server answering `preview` over MCP. Gmail, Clef and Scope were a local fake over real HTTP. The TypeScript server had its fakes in process, which favours it.
+- **800 previews of 107 mails, 16 at a time,** took 1.7 s and peaked at 33 MB.
+- **An independent client works:** Effect's MCP client lists the tools and runs `preview` against this server.
+- **The line count doubled, from 1,129 to 2,342.** About 350 source lines are new behaviour: header facts, the two questions, the rule table, the HTTP adapter and the server binary. The rest is what Effect's libraries supplied in TypeScript and Rust writes out: wire types, errors, pacing and the operation adapter.
+- **Budget:** 3,000 source lines for the finished product, held by a test.
 
 ## Keeping processing in the EU
 
-Workers AI cannot be pinned to the EU. The cheapest EU path known is the open clef-flash weights on one rented 24 GB GPU: roughly €200 a month on a dedicated GPU server in Germany or Finland, or $650 to $850 a month for an AWS GPU instance kept on in eu-north-1. Those prices are from memory, not checked. The larger clef needs a far bigger GPU, at several thousand a month. On Workers AI the same work costs under a dollar a month.
+Workers AI cannot be pinned to the EU. The cheapest EU path known is the open clef-flash weights on one rented 24 GB GPU: roughly €200 a month on a dedicated GPU server in Germany or Finland, or $650 to $850 a month for an AWS GPU instance kept on in eu-north-1. Those prices are from memory, not checked. On Workers AI the same work costs under a dollar a month. With clef-flash as the default, the self-hosted model would be the same one.

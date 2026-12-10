@@ -1,0 +1,174 @@
+use sortera::domain::{
+    Action, Config, Facts, Held, Mail, Model, Rule, Seen, Sender, Signals, ToMe, What, Who, decide,
+    settle,
+};
+
+fn mail(signals: Signals) -> Mail {
+    Mail {
+        id: "m".into(),
+        thread_id: "t".into(),
+        from_name: "Avsändare".into(),
+        from_address: "avsandare@example.se".into(),
+        to_me: ToMe::Direct,
+        recipients: 1,
+        subject: "Ämne".into(),
+        date: "Wed, 9 Dec 2026 14:02:00 +0100".into(),
+        is_reply: false,
+        signals,
+        category: None,
+        snippet: String::new(),
+    }
+}
+
+fn saw(who: Who, what: What) -> Seen {
+    Seen { who, p_who: 0.95, what, p_what: 0.95, needs_me: 0.1 }
+}
+
+fn stranger() -> Facts {
+    Facts::default()
+}
+
+fn label(who: Who, what: What) -> Option<String> {
+    decide(&Config::default(), &mail(Signals::default()), &stranger(), saw(who, what)).label
+}
+
+fn outcome(
+    signals: Signals,
+    facts: &Facts,
+    seen: Seen,
+    reply: bool,
+) -> (Option<Action>, Option<Held>) {
+    let mail = Mail { is_reply: reply, ..mail(signals) };
+    let decision = decide(&Config::default(), &mail, facts, seen);
+    (decision.action, decision.held)
+}
+
+const BULK: Signals = Signals {
+    list: true,
+    automated: false,
+    no_reply: false,
+    calendar: false,
+    from_own_domain: false,
+};
+
+#[test]
+fn who_sent_a_mail_and_what_it_is_give_its_label() {
+    for (who, what, expected) in [
+        (Who::Customer, What::Conversation, Some("kunder")),
+        (Who::Customer, What::Invoice, Some("kunder")),
+        (Who::Customer, What::Meeting, Some("moten")),
+        (Who::Customer, What::Newsletter, Some("nyhetsbrev")),
+        (Who::Vendor, What::Invoice, Some("ekonomi")),
+        (Who::Candidate, What::Invoice, Some("ekonomi")),
+        (Who::Candidate, What::Conversation, Some("kandidater")),
+        (Who::Stranger, What::Profile, Some("kandidater")),
+        (Who::Broker, What::Conversation, Some("uppdrag")),
+        (Who::Service, What::Assignment, Some("uppdrag")),
+        (Who::Service, What::Notification, Some("aviseringar")),
+        (Who::Stranger, What::Pitch, Some("saljmail")),
+        (Who::Stranger, What::Conversation, None),
+        (Who::Vendor, What::Conversation, None),
+        (Who::Colleague, What::Newsletter, None),
+        (Who::Colleague, What::Meeting, Some("moten")),
+        (Who::Private, What::Newsletter, None),
+        (Who::Private, What::Meeting, None),
+    ] {
+        assert_eq!(label(who, what).as_deref(), expected, "{who:?} {what:?}");
+    }
+}
+
+#[test]
+fn an_answer_the_model_is_unsure_of_is_not_used() {
+    let config = Config::default();
+    let plain = mail(Signals::default());
+    let unsure_who = Seen { p_who: 0.69, ..saw(Who::Customer, What::Pitch) };
+    assert_eq!(decide(&config, &plain, &stranger(), unsure_who).label.as_deref(), Some("saljmail"));
+    let unsure_what = Seen { p_what: 0.64, ..saw(Who::Stranger, What::Meeting) };
+    assert_eq!(decide(&config, &plain, &stranger(), unsure_what).label, None);
+    let clef = Config { model: Model::Clef, ..Config::default() };
+    assert_eq!(decide(&clef, &plain, &stranger(), unsure_what).label.as_deref(), Some("moten"));
+}
+
+#[test]
+fn headers_and_the_crm_settle_what_they_can() {
+    let known = |sender| Facts { sender, company: None };
+    let plain = mail(Signals::default());
+    assert_eq!(settle(&plain, &known(Sender::Customer)).who, Some(Who::Customer));
+    assert_eq!(settle(&plain, &known(Sender::Prospect)).who, Some(Who::Customer));
+    assert_eq!(settle(&plain, &known(Sender::Candidate)).who, Some(Who::Candidate));
+    assert_eq!(settle(&plain, &known(Sender::Colleague)).who, Some(Who::Colleague));
+    assert_eq!(settle(&plain, &known(Sender::Partner)).who, None);
+    assert_eq!(settle(&plain, &stranger()).who, None);
+    let robot = mail(Signals { no_reply: true, ..Signals::default() });
+    assert_eq!(settle(&robot, &stranger()).who, Some(Who::Service));
+    assert_eq!(settle(&robot, &known(Sender::Customer)).who, Some(Who::Customer));
+    let own = mail(Signals { from_own_domain: true, ..Signals::default() });
+    assert_eq!(settle(&own, &stranger()).who, Some(Who::Colleague));
+    let invite = mail(Signals { calendar: true, ..Signals::default() });
+    assert_eq!(settle(&invite, &stranger()).what, Some(What::Meeting));
+    assert_eq!(settle(&plain, &stranger()).what, None);
+}
+
+#[test]
+fn bulk_mail_leaves_the_inbox_but_never_from_someone_the_crm_knows_or_in_a_reply() {
+    let newsletter = saw(Who::Vendor, What::Newsletter);
+    assert_eq!(outcome(BULK, &stranger(), newsletter, false), (Some(Action::SkipInbox), None));
+    for sender in
+        [Sender::Customer, Sender::Prospect, Sender::Candidate, Sender::Partner, Sender::Colleague]
+    {
+        let facts = Facts { sender, company: None };
+        let expected = if sender == Sender::Colleague {
+            (None, None)
+        } else {
+            (Some(Action::Label), Some(Held::Known))
+        };
+        let seen =
+            Seen { who: settle(&mail(BULK), &facts).who.unwrap_or(Who::Vendor), ..newsletter };
+        assert_eq!(outcome(BULK, &facts, seen, false), expected, "{sender:?}");
+    }
+    assert_eq!(
+        outcome(BULK, &stranger(), newsletter, true),
+        (Some(Action::Label), Some(Held::Reply))
+    );
+    assert_eq!(
+        outcome(BULK, &stranger(), saw(Who::Stranger, What::Pitch), false),
+        (Some(Action::Label), None)
+    );
+}
+
+#[test]
+fn without_bulk_headers_a_mail_leaves_only_on_strong_evidence() {
+    let bare = Signals::default();
+    let newsletter = saw(Who::Vendor, What::Newsletter);
+    assert_eq!(outcome(bare, &stranger(), newsletter, false), (Some(Action::SkipInbox), None));
+    let needed = Seen { needs_me: 0.31, ..newsletter };
+    assert_eq!(
+        outcome(bare, &stranger(), needed, false),
+        (Some(Action::Label), Some(Held::Needed))
+    );
+    let from_a_service = saw(Who::Service, What::Notification);
+    assert_eq!(outcome(bare, &stranger(), from_a_service, false), (Some(Action::SkipInbox), None));
+    let from_a_person = saw(Who::Stranger, What::Notification);
+    assert_eq!(
+        outcome(bare, &stranger(), from_a_person, false),
+        (Some(Action::Label), Some(Held::Unproven))
+    );
+}
+
+#[test]
+fn a_label_switched_off_or_a_changed_rule_changes_the_outcome() {
+    let mut config = Config::default();
+    config
+        .labels
+        .iter_mut()
+        .filter(|label| label.key == "kunder")
+        .for_each(|label| label.on = false);
+    let plain = mail(Signals::default());
+    let customer = saw(Who::Customer, What::Conversation);
+    assert_eq!(decide(&config, &plain, &stranger(), customer).label, None);
+    let mut config = Config::default();
+    config
+        .rules
+        .insert(0, Rule { who: Some(Who::Customer), what: None, label: Some("uppdrag".into()) });
+    assert_eq!(decide(&config, &plain, &stranger(), customer).label.as_deref(), Some("uppdrag"));
+}

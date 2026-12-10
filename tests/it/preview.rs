@@ -1,0 +1,167 @@
+use serde_json::{Value, json};
+use sortera::clef::ClefError;
+use sortera::domain::{Action, Config, Held, Model};
+use sortera::work::{Failure, Previewed, preview};
+
+use crate::fake::{Fake, answers, fixtures, mailbox};
+
+async fn run(fake: &Fake, config: &Config) -> Result<Vec<Previewed>, Failure> {
+    let url = fake.clone().serve().await;
+    preview(&mailbox(&url), config, fake.fixtures.len()).await
+}
+
+fn only(id: &str) -> Fake {
+    Fake::new(fixtures("first").into_iter().filter(|fixture| fixture.id == id).collect())
+}
+
+fn find<'a>(mails: &'a [Previewed], id: &str) -> &'a Previewed {
+    mails.iter().find(|mail| mail.decision.message_id == id).unwrap()
+}
+
+#[tokio::test]
+async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail() {
+    let fake = Fake::new(fixtures("first"));
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    let labels: Vec<_> = mails.iter().map(|mail| mail.decision.label.clone()).collect();
+    let expected: Vec<_> = fake.fixtures.iter().map(|fixture| fixture.expect.clone()).collect();
+    assert_eq!(labels, expected);
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2 + fake.fixtures.len());
+    assert!(calls.iter().all(|call| call.method == "GET"));
+    assert!(calls.iter().all(|call| matches!(call.format.as_deref(), None | Some("metadata"))));
+}
+
+#[tokio::test]
+async fn a_newsletter_leaves_the_inbox_but_never_one_from_a_customer() {
+    let mails = run(&Fake::new(fixtures("first")), &Config::default()).await.unwrap();
+    assert_eq!(find(&mails, "n1").decision.action, Some(Action::SkipInbox));
+    let from_customer = &find(&mails, "n6").decision;
+    assert_eq!(from_customer.label.as_deref(), Some("nyhetsbrev"));
+    assert_eq!(from_customer.action, Some(Action::Label));
+    assert_eq!(from_customer.held, Some(Held::Known));
+    assert_eq!(find(&mails, "a8").decision.held, Some(Held::Known));
+}
+
+#[tokio::test]
+async fn the_model_gets_headers_facts_and_the_snippet_and_is_not_asked_what_they_settle() {
+    let fake = Fake::new(fixtures("first"));
+    run(&fake, &Config::default()).await.unwrap();
+    let asked = fake.asked.lock().unwrap();
+    let about = |subject: &str| -> Value {
+        asked
+            .iter()
+            .find(|body| body["state"]["subject"].as_str().unwrap().starts_with(subject))
+            .unwrap()
+            .clone()
+    };
+    for body in asked.iter() {
+        let keys: Vec<&String> = body["state"].as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "from",
+                "to_me",
+                "recipients",
+                "subject",
+                "date",
+                "is_reply",
+                "headers_say",
+                "gmail_category",
+                "crm",
+                "text"
+            ]
+        );
+        assert!(body["state"]["text"].as_str().unwrap().chars().count() <= 200);
+        assert_eq!(body["model"], "clef-flash");
+    }
+    let customer = about("Fråga om tidrapporten");
+    assert_eq!(customer["state"]["recipients"], 2);
+    assert_eq!(
+        customer["state"]["crm"],
+        json!({ "sender": "customer", "company": "Nordkraft AB" })
+    );
+    assert!(customer["questions"].get("who").is_none());
+    assert!(customer["questions"].get("what").is_some());
+    let newsletter = about("Decembernytt");
+    assert_eq!(newsletter["state"]["headers_say"]["list"], true);
+    assert_eq!(newsletter["state"]["gmail_category"], "promotions");
+    assert!(newsletter["questions"].get("who").is_some());
+    let robot = about("Du har 3 nya aviseringar");
+    assert!(robot["questions"].get("who").is_none());
+    assert_eq!(about("Nytt uppdrag")["state"]["to_me"], "list");
+    let partner = about("Tillgänglig från januari");
+    let offered: Vec<&String> =
+        partner["questions"]["who"]["criteria"].as_object().unwrap().keys().collect();
+    assert_eq!(offered, ["candidate", "broker"]);
+}
+
+#[tokio::test]
+async fn a_mailbox_can_choose_the_larger_model() {
+    let fake = only("k5");
+    let config = Config { model: Model::Clef, ..Config::default() };
+    run(&fake, &config).await.unwrap();
+    assert_eq!(fake.asked.lock().unwrap()[0]["model"], "clef");
+}
+
+#[tokio::test]
+async fn a_calendar_invite_is_a_meeting_without_asking_the_model() {
+    let mut invite = fixtures("first").into_iter().find(|fixture| fixture.id == "m1").unwrap();
+    invite.headers.insert("Content-Type".into(), "text/calendar; method=REQUEST".into());
+    let fake = Fake::new(vec![invite]);
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    assert_eq!(mails[0].decision.label.as_deref(), Some("moten"));
+    assert_eq!(mails[0].tokens, 0);
+    assert!(fake.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_decision_holds_no_mail_content() {
+    let fake = Fake::new(fixtures("first"));
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    let stored =
+        serde_json::to_string(&mails.iter().map(|mail| &mail.decision).collect::<Vec<_>>())
+            .unwrap();
+    for fixture in fake.fixtures.iter() {
+        let opening: String = fixture.text.chars().take(40).collect();
+        for content in [&fixture.subject, &fixture.from, &opening] {
+            assert!(!stored.contains(content.as_str()), "{} leaks {content}", fixture.id);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_gmail_answer_that_cannot_be_read_fails_without_quoting_the_mail() {
+    let marker = "HEMLIGT-INNEHALL";
+    let mut fake = only("k1");
+    fake.broken = Some(json!({ "id": 7, "snippet": marker, "subject": marker }));
+    let failure = run(&fake, &Config::default()).await.unwrap_err();
+    assert!(matches!(failure, Failure::Gmail(_)));
+    assert!(!format!("{failure:?}").contains(marker));
+}
+
+#[tokio::test]
+async fn a_rate_limit_is_waited_out_and_the_mail_still_gets_its_answer() {
+    let fake = only("k5").script({
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        move |asked| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                (429, json!({ "success": false, "errors": [{ "code": 3040, "message": "slow down" }] }))
+            } else {
+                (200, answers(asked, "customer", "conversation", 0.9))
+            }
+        }
+    });
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    assert_eq!(mails[0].decision.label.as_deref(), Some("kunder"));
+    assert_eq!(fake.asked.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_used_up_daily_allowance_stops_at_once_and_is_not_retried() {
+    let fake = only("k5").script(|_| {
+        (429, json!({ "success": false, "result": {}, "errors": [{ "code": 4006, "message": "used up" }] }))
+    });
+    let failure = run(&fake, &Config::default()).await.unwrap_err();
+    assert_eq!(failure, Failure::Clef(ClefError::AllowanceUsedUp));
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}

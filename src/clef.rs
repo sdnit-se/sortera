@@ -1,0 +1,197 @@
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::domain::{Facts, Mail, Model, Seen, Sender, Settled, What, Who};
+use crate::pace::{self, Pace, Stopped};
+
+pub const CLOUDFLARE: &str = "https://api.cloudflare.com/client/v4";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClefError {
+    AllowanceUsedUp,
+    RateLimited,
+    Refused(u16),
+    Unreachable,
+    Unreadable,
+}
+
+pub struct Clef {
+    pub http: reqwest::Client,
+    pub base: String,
+    pub account: String,
+    pub token: String,
+    pub pace: Pace,
+}
+
+const WHO: [(&str, &str); 7] = [
+    (
+        "customer",
+        "Someone at a company that buys, or may want to buy, our consultants or services directly.",
+    ),
+    ("candidate", "A job applicant, a consultant, or a firm offering its own consultants to us."),
+    (
+        "broker",
+        "A consultant broker, a portal or a procurement office that publishes assignments for suppliers like us.",
+    ),
+    ("vendor", "A company we buy from, or one that wants to sell something to us."),
+    ("service", "An automated system: a tool, app or platform sending mail that no person wrote."),
+    ("private", "The recipient's private life: family, friends, school, housing, health."),
+    ("stranger", "A person who is none of the others."),
+];
+
+const WHAT: [(&str, &str); 8] = [
+    (
+        "invoice",
+        "An invoice, receipt, payment reminder, expense, salary, tax or bank message, or a request for bookkeeping papers.",
+    ),
+    (
+        "meeting",
+        "An automatic message from a calendar system: an invitation, or its acceptance, decline, change, cancellation or proposed new time. A person writing about when to meet is a conversation.",
+    ),
+    (
+        "assignment",
+        "A request for consultants for an assignment, or news about one: descriptions, call-offs, deadlines, that it was filled, and a portal's list of new assignments.",
+    ),
+    (
+        "profile",
+        "A job application, or an offer of an available consultant from the consultant or their firm: CVs, profiles, availability.",
+    ),
+    (
+        "newsletter",
+        "A newsletter, advertisement, offer or event invitation written for many recipients.",
+    ),
+    (
+        "notification",
+        "An automatic message about something that happened in a tool or account: activity, comments, codes, alerts, reminders, deliveries.",
+    ),
+    (
+        "pitch",
+        "Someone the recipient does not know trying to sell something or book a sales meeting, follow-ups included.",
+    ),
+    ("conversation", "A person writing to the recipient about anything else."),
+];
+
+#[derive(Deserialize)]
+struct Envelope {
+    result: Option<Answered>,
+}
+
+#[derive(Deserialize)]
+struct Answered {
+    answers: Answers,
+    usage: Usage,
+}
+
+#[derive(Deserialize)]
+struct Answers {
+    who: Option<Choice<Who>>,
+    what: Option<Choice<What>>,
+    needs_me: Noul,
+}
+
+#[derive(Deserialize)]
+struct Choice<T> {
+    choice: T,
+    probabilities: HashMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct Noul {
+    noul: f64,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    input_tokens: u64,
+}
+
+impl<T: Copy> Choice<T> {
+    fn top(&self) -> (T, f64) {
+        (self.choice, self.probabilities.values().copied().fold(0.0, f64::max))
+    }
+}
+
+fn choice(instructions: &str, criteria: &[(&str, &str)]) -> Value {
+    let criteria: Map<String, Value> =
+        criteria.iter().map(|(key, text)| ((*key).to_owned(), json!(text))).collect();
+    json!({ "type": "choice", "instructions": instructions, "criteria": criteria })
+}
+
+pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Value {
+    let mut questions = Map::new();
+    if settled.who.is_none() {
+        let partner = facts.sender == Sender::Partner;
+        let offered: Vec<_> = WHO
+            .iter()
+            .filter(|(key, _)| !partner || ["candidate", "broker"].contains(key))
+            .copied()
+            .collect();
+        questions.insert("who".into(), choice("Who sent this mail?", &offered));
+    }
+    if settled.what.is_none() {
+        questions.insert("what".into(), choice("What kind of mail is this?", &WHAT));
+    }
+    questions.insert(
+        "needs_me".into(),
+        json!({ "type": "noul", "instructions": "Does the recipient need to read or act on this mail?" }),
+    );
+    json!({
+        "model": model.name(),
+        "state": {
+            "from": { "name": mail.from_name, "address": mail.from_address },
+            "to_me": mail.to_me,
+            "recipients": mail.recipients,
+            "subject": mail.subject,
+            "date": mail.date,
+            "is_reply": mail.is_reply,
+            "headers_say": mail.signals,
+            "gmail_category": mail.category,
+            "crm": facts,
+            "text": mail.snippet,
+        },
+        "questions": questions,
+    })
+}
+
+impl Clef {
+    pub async fn ask(
+        &self,
+        model: Model,
+        mail: &Mail,
+        facts: &Facts,
+        settled: Settled,
+    ) -> Result<(Seen, u64), ClefError> {
+        let url = format!(
+            "{}/accounts/{}/ai/run/@cf/cloudflare/{}",
+            self.base,
+            self.account,
+            model.name()
+        );
+        let body = request(model, mail, facts, settled);
+        let post = || self.http.post(&url).bearer_auth(&self.token).json(&body);
+        let used_up = |status: u16, body: &str| status == 429 && body.contains("\"code\":4006");
+        let text = pace::send(self.pace, post, used_up).await.map_err(|stopped| match stopped {
+            Stopped::Unreachable => ClefError::Unreachable,
+            Stopped::Status(429, body) if used_up(429, &body) => ClefError::AllowanceUsedUp,
+            Stopped::Status(429, _) => ClefError::RateLimited,
+            Stopped::Status(status, _) => ClefError::Refused(status),
+        })?;
+        let Answered { answers, usage } = serde_json::from_str::<Envelope>(&text)
+            .ok()
+            .and_then(|envelope| envelope.result)
+            .ok_or(ClefError::Unreadable)?;
+        let (who, p_who) = match (settled.who, answers.who) {
+            (Some(who), _) => (who, 1.0),
+            (None, Some(answer)) => answer.top(),
+            (None, None) => return Err(ClefError::Unreadable),
+        };
+        let (what, p_what) = match (settled.what, answers.what) {
+            (Some(what), _) => (what, 1.0),
+            (None, Some(answer)) => answer.top(),
+            (None, None) => return Err(ClefError::Unreadable),
+        };
+        Ok((Seen { who, p_who, what, p_what, needs_me: answers.needs_me.noul }, usage.input_tokens))
+    }
+}

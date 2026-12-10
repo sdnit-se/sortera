@@ -1,5 +1,7 @@
 {
-  "src": { "lines": 1500, "files": 10, "fileLines": 400 },
-  "tools": { "lines": 250 },
-  "dependencies": 4
+  "lines": 3000,
+  "files": 10,
+  "largestFile": 400,
+  "dependencies": 10,
+  "lockedCrates": 240
 }

@@ -1,0 +1,201 @@
+use serde::{Deserialize, de::DeserializeOwned};
+
+use crate::domain::{Mail, Signals, ToMe};
+use crate::pace::{self, Pace, Stopped};
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GmailError {
+    pub op: &'static str,
+    pub status: Option<u16>,
+}
+
+pub struct Gmail {
+    pub http: reqwest::Client,
+    pub base: String,
+    pub token: String,
+    pub pace: Pace,
+}
+
+pub const GOOGLE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+
+const HEADERS: [&str; 13] = [
+    "From",
+    "To",
+    "Cc",
+    "Subject",
+    "Date",
+    "List-Id",
+    "List-Unsubscribe",
+    "Auto-Submitted",
+    "Precedence",
+    "In-Reply-To",
+    "Content-Type",
+    "Content-Class",
+    "Sender",
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    email_address: String,
+}
+
+#[derive(Deserialize)]
+struct List {
+    #[serde(default)]
+    messages: Vec<Listed>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Message {
+    id: String,
+    thread_id: String,
+    #[serde(default)]
+    label_ids: Vec<String>,
+    #[serde(default)]
+    snippet: String,
+    #[serde(default)]
+    payload: Payload,
+}
+
+#[derive(Deserialize, Default)]
+struct Payload {
+    #[serde(default)]
+    headers: Vec<Header>,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    name: String,
+    value: String,
+}
+
+fn plain(text: &str) -> String {
+    let text = [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'")]
+        .iter()
+        .fold(text.to_owned(), |text, (entity, char)| text.replace(entity, char));
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn addresses(value: &str) -> Vec<String> {
+    value
+        .split(|char: char| char.is_whitespace() || "<>,\"".contains(char))
+        .filter(|part| part.find('@').is_some_and(|at| at > 0 && at < part.len() - 1))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn no_reply(address: &str) -> bool {
+    let local: String = address
+        .split('@')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|char| char.is_alphanumeric())
+        .collect();
+    ["noreply", "donotreply", "notification", "mailerdaemon", "bounce"]
+        .iter()
+        .any(|mark| local.contains(mark))
+}
+
+fn to_mail(message: Message, me: &str) -> Mail {
+    let header = |name: &str| {
+        message
+            .payload
+            .headers
+            .iter()
+            .find(|header| header.name.eq_ignore_ascii_case(name))
+            .map_or("", |header| header.value.as_str())
+    };
+    let lower = |name: &str| header(name).to_lowercase();
+    let from = header("from");
+    let from_address = addresses(from).into_iter().next().unwrap_or_default();
+    let to = addresses(header("to"));
+    let cc = addresses(header("cc"));
+    let own_domain =
+        me.split('@').nth(1).is_some_and(|domain| from_address.split('@').nth(1) == Some(domain));
+    let me = me.to_owned();
+    let precedence = lower("precedence");
+    let content = lower("content-type");
+    Mail {
+        from_name: from.split('<').next().unwrap_or_default().replace('"', "").trim().to_owned(),
+        to_me: if to.contains(&me) {
+            ToMe::Direct
+        } else if cc.contains(&me) {
+            ToMe::Cc
+        } else {
+            ToMe::List
+        },
+        recipients: to.len() + cc.len(),
+        subject: header("subject").to_owned(),
+        date: header("date").to_owned(),
+        is_reply: !header("in-reply-to").is_empty(),
+        signals: Signals {
+            list: !header("list-id").is_empty()
+                || !header("list-unsubscribe").is_empty()
+                || ["bulk", "list", "junk"].iter().any(|mark| precedence.contains(mark)),
+            automated: !["", "no"].contains(&lower("auto-submitted").as_str()),
+            no_reply: no_reply(&from_address),
+            calendar: content.contains("text/calendar")
+                || content.contains(".ics")
+                || lower("content-class").contains("calendarmessage")
+                || addresses(header("sender"))
+                    .contains(&"calendar-notification@google.com".to_owned()),
+            from_own_domain: own_domain,
+        },
+        category: message
+            .label_ids
+            .iter()
+            .find_map(|label| label.strip_prefix("CATEGORY_"))
+            .map(str::to_lowercase),
+        snippet: plain(&message.snippet),
+        from_address,
+        id: message.id,
+        thread_id: message.thread_id,
+    }
+}
+
+impl Gmail {
+    async fn read<T: DeserializeOwned>(
+        &self,
+        op: &'static str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, GmailError> {
+        let url = format!("{}{path}", self.base);
+        let request = || self.http.get(&url).query(query).bearer_auth(&self.token);
+        let body =
+            pace::send(self.pace, request, |_, _| false).await.map_err(|stopped| GmailError {
+                op,
+                status: match stopped {
+                    Stopped::Status(status, _) => Some(status),
+                    Stopped::Unreachable => None,
+                },
+            })?;
+        serde_json::from_str(&body).map_err(|_| GmailError { op, status: None })
+    }
+
+    pub async fn me(&self) -> Result<String, GmailError> {
+        let profile: Profile = self.read("profile", "/profile", &[]).await?;
+        Ok(profile.email_address.to_lowercase())
+    }
+
+    pub async fn recent(&self, limit: usize) -> Result<Vec<String>, GmailError> {
+        let query = [("maxResults", &*limit.to_string()), ("q", "-in:sent -in:draft -in:chats")];
+        let list: List = self.read("list", "/messages", &query).await?;
+        Ok(list.messages.into_iter().map(|message| message.id).collect())
+    }
+
+    pub async fn mail(&self, id: &str, me: &str) -> Result<Mail, GmailError> {
+        let mut query = vec![("format", "metadata")];
+        query.extend(HEADERS.iter().map(|name| ("metadataHeaders", *name)));
+        let message = self.read("get", &format!("/messages/{id}"), &query).await?;
+        Ok(to_mail(message, me))
+    }
+}

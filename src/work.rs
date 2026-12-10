@@ -1,0 +1,94 @@
+use std::collections::HashMap;
+
+use futures_util::{StreamExt, TryStreamExt, stream};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::clef::{Clef, ClefError};
+use crate::domain::{Config, Decision, Facts, Mail, decide, settle};
+use crate::gmail::{Gmail, GmailError};
+
+pub struct Crm {
+    pub http: reqwest::Client,
+    pub url: Option<String>,
+}
+
+pub struct Mailbox {
+    pub gmail: Gmail,
+    pub clef: Clef,
+    pub crm: Crm,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Gmail(GmailError),
+    Clef(ClefError),
+    Crm,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Previewed {
+    pub from: String,
+    pub subject: String,
+    pub decision: Decision,
+    pub tokens: u64,
+}
+
+#[derive(Deserialize)]
+struct Known {
+    facts: HashMap<String, Facts>,
+}
+
+impl Crm {
+    async fn facts(&self, addresses: &[&str]) -> Result<HashMap<String, Facts>, Failure> {
+        let Some(url) = &self.url else {
+            return Ok(HashMap::new());
+        };
+        let sent = self.http.post(url).json(&json!({ "addresses": addresses })).send().await;
+        let response =
+            sent.and_then(reqwest::Response::error_for_status).map_err(|_| Failure::Crm)?;
+        Ok(response.json::<Known>().await.map_err(|_| Failure::Crm)?.facts)
+    }
+}
+
+const AT_ONCE: usize = 5;
+
+pub async fn preview(
+    mailbox: &Mailbox,
+    config: &Config,
+    limit: usize,
+) -> Result<Vec<Previewed>, Failure> {
+    let Mailbox { gmail, clef, crm } = mailbox;
+    let me = gmail.me().await.map_err(Failure::Gmail)?;
+    let ids = gmail.recent(limit).await.map_err(Failure::Gmail)?;
+    let me = &me;
+    let mails: Vec<Mail> = stream::iter(ids)
+        .map(|id| async move { gmail.mail(&id, me).await })
+        .buffered(AT_ONCE)
+        .try_collect()
+        .await
+        .map_err(Failure::Gmail)?;
+    let senders: Vec<_> = mails.iter().map(|mail| mail.from_address.as_str()).collect();
+    let known = &crm.facts(&senders).await?;
+    stream::iter(mails)
+        .map(|mail| async move {
+            let facts = known.get(&mail.from_address).cloned().unwrap_or_default();
+            let settled = settle(&mail, &facts);
+            let (seen, tokens) = match settled.decided() {
+                Some(seen) => (seen, 0),
+                None => {
+                    clef.ask(config.model, &mail, &facts, settled).await.map_err(Failure::Clef)?
+                }
+            };
+            Ok(Previewed {
+                decision: decide(config, &mail, &facts, seen),
+                from: mail.from_address,
+                subject: mail.subject,
+                tokens,
+            })
+        })
+        .buffered(AT_ONCE)
+        .try_collect()
+        .await
+}

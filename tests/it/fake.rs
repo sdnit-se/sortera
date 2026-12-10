@@ -1,0 +1,263 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{Method, StatusCode};
+use axum::routing::{any, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sortera::clef::Clef;
+use sortera::domain::Facts;
+use sortera::gmail::Gmail;
+use sortera::pace::Pace;
+use sortera::work::{Crm, Mailbox};
+
+pub const ME: &str = "erik.lund@shebang.se";
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Fixture {
+    pub id: String,
+    pub expect: Option<String>,
+    pub from: String,
+    pub subject: String,
+    pub text: String,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    pub labels: Option<Vec<String>>,
+    pub crm: Option<Facts>,
+}
+
+pub fn fixtures(set: &str) -> Vec<Fixture> {
+    let path = format!("{}/tests/fixtures/{set}.json", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+pub struct Call {
+    pub method: String,
+    pub format: Option<String>,
+}
+
+pub type Script = Arc<dyn Fn(&Value) -> (u16, Value) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Fake {
+    pub fixtures: Arc<Vec<Fixture>>,
+    pub script: Script,
+    pub broken: Option<Value>,
+    pub bare: bool,
+    pub calls: Arc<Mutex<Vec<Call>>>,
+    pub asked: Arc<Mutex<Vec<Value>>>,
+}
+
+pub fn answers(asked: &Value, who: &str, what: &str, needs_me: f64) -> Value {
+    let choice = |question: &str, chosen: &str| {
+        let keys: Vec<&String> = asked["questions"][question]["criteria"]
+            .as_object()
+            .map(|criteria| criteria.keys().collect())
+            .unwrap_or_default();
+        let spread: Map<String, Value> = keys
+            .iter()
+            .map(|key| {
+                let p = if *key == chosen { 0.9 } else { 0.1 / (keys.len() - 1) as f64 };
+                ((*key).clone(), json!(p))
+            })
+            .collect();
+        json!({ "type": "choice", "choice": chosen, "probabilities": spread, "confidence": 0.9 })
+    };
+    let mut given = Map::new();
+    for (question, value) in [
+        ("who", choice("who", who)),
+        ("what", choice("what", what)),
+        ("needs_me", json!({ "type": "noul", "noul": needs_me })),
+    ] {
+        if asked["questions"].get(question).is_some() {
+            given.insert(question.to_owned(), value);
+        }
+    }
+    json!({ "success": true, "result": { "answers": given, "usage": { "input_tokens": 500, "output_tokens": 0 } } })
+}
+
+pub fn expected(label: Option<&str>) -> (&'static str, &'static str, f64) {
+    match label {
+        Some("kunder") => ("customer", "conversation", 0.9),
+        Some("uppdrag") => ("broker", "assignment", 0.8),
+        Some("kandidater") => ("candidate", "profile", 0.9),
+        Some("moten") => ("stranger", "meeting", 0.8),
+        Some("ekonomi") => ("vendor", "invoice", 0.8),
+        Some("aviseringar") => ("service", "notification", 0.6),
+        Some("nyhetsbrev") => ("vendor", "newsletter", 0.05),
+        Some("saljmail") => ("stranger", "pitch", 0.2),
+        _ => ("private", "conversation", 0.9),
+    }
+}
+
+impl Fake {
+    pub fn new(fixtures: Vec<Fixture>) -> Self {
+        let known = fixtures.clone();
+        Self {
+            fixtures: Arc::new(fixtures),
+            script: Arc::new(move |asked| {
+                let subject = asked["state"]["subject"].as_str();
+                let label = known
+                    .iter()
+                    .find(|fixture| Some(fixture.subject.as_str()) == subject)
+                    .and_then(|fixture| fixture.expect.as_deref());
+                let (who, what, needs_me) = expected(label);
+                (200, answers(asked, who, what, needs_me))
+            }),
+            broken: None,
+            bare: false,
+            calls: Arc::default(),
+            asked: Arc::default(),
+        }
+    }
+
+    pub fn script(
+        mut self,
+        script: impl Fn(&Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> Self {
+        self.script = Arc::new(script);
+        self
+    }
+
+    pub async fn serve(self) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/gmail/{*rest}", any(gmail))
+            .route("/clef/{*rest}", post(clef))
+            .route("/scope/context", post(context))
+            .with_state(self);
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        url
+    }
+}
+
+pub fn mailbox(url: &str) -> Mailbox {
+    let http = reqwest::Client::new();
+    let pace = Pace { tries: 3, base: Duration::from_millis(1) };
+    Mailbox {
+        gmail: Gmail {
+            http: http.clone(),
+            base: format!("{url}/gmail"),
+            token: "fake".into(),
+            pace,
+        },
+        clef: Clef {
+            http: http.clone(),
+            base: format!("{url}/clef"),
+            account: "account".into(),
+            token: "token".into(),
+            pace,
+        },
+        crm: Crm { http, url: Some(format!("{url}/scope/context")) },
+    }
+}
+
+fn wire(fixture: &Fixture, wanted: &[&str], bare: bool) -> Value {
+    let mut headers = vec![
+        ("From", fixture.from.clone()),
+        ("To", fixture.to.clone().unwrap_or_else(|| ME.to_owned())),
+        ("Cc", fixture.cc.clone().unwrap_or_default()),
+        ("Subject", fixture.subject.clone()),
+        ("Date", "Wed, 9 Dec 2026 14:02:00 +0100".to_owned()),
+    ];
+    headers.extend(
+        fixture
+            .headers
+            .iter()
+            .filter(|(name, _)| !bare || *name == "In-Reply-To")
+            .map(|(name, value)| (name.as_str(), value.clone())),
+    );
+    let headers: Vec<Value> = headers
+        .iter()
+        .filter(|(name, value)| wanted.contains(name) && !value.is_empty())
+        .map(|(name, value)| json!({ "name": name, "value": value }))
+        .collect();
+    json!({
+        "id": fixture.id,
+        "threadId": format!("t-{}", fixture.id),
+        "labelIds": fixture.labels.clone().unwrap_or_else(|| vec!["INBOX".to_owned()]),
+        "snippet": fixture.text.chars().take(200).collect::<String>(),
+        "payload": { "headers": headers },
+    })
+}
+
+async fn gmail(
+    State(fake): State<Fake>,
+    method: Method,
+    Path(rest): Path<String>,
+    RawQuery(query): RawQuery,
+) -> (StatusCode, Json<Value>) {
+    let query = query.unwrap_or_default();
+    let values = |name: &str| -> Vec<&str> {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .filter(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+            .collect()
+    };
+    fake.calls.lock().unwrap().push(Call {
+        method: method.to_string(),
+        format: values("format").first().map(|format| (*format).to_owned()),
+    });
+    if method != Method::GET {
+        return (StatusCode::METHOD_NOT_ALLOWED, Json(json!({})));
+    }
+    let found = |id: &str| fake.fixtures.iter().find(|fixture| fixture.id == id);
+    match rest.as_str() {
+        "profile" => (StatusCode::OK, Json(json!({ "emailAddress": ME }))),
+        "messages" => {
+            let limit = values("maxResults").first().and_then(|limit| limit.parse().ok());
+            let listed: Vec<Value> = fake
+                .fixtures
+                .iter()
+                .take(limit.unwrap_or(100))
+                .map(|fixture| json!({ "id": fixture.id }))
+                .collect();
+            (StatusCode::OK, Json(json!({ "messages": listed })))
+        }
+        path => match path.strip_prefix("messages/").and_then(found) {
+            Some(fixture) => {
+                let body = fake
+                    .broken
+                    .clone()
+                    .unwrap_or_else(|| wire(fixture, &values("metadataHeaders"), fake.bare));
+                (StatusCode::OK, Json(body))
+            }
+            None => (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))),
+        },
+    }
+}
+
+async fn clef(State(fake): State<Fake>, Json(asked): Json<Value>) -> (StatusCode, Json<Value>) {
+    let (status, body) = (fake.script)(&asked);
+    fake.asked.lock().unwrap().push(asked);
+    (StatusCode::from_u16(status).unwrap(), Json(body))
+}
+
+#[derive(Deserialize)]
+struct Asked {
+    addresses: Vec<String>,
+}
+
+async fn context(State(fake): State<Fake>, Json(asked): Json<Asked>) -> Json<Value> {
+    let facts: Map<String, Value> = asked
+        .addresses
+        .iter()
+        .filter_map(|address| {
+            let needle = format!("<{address}>");
+            let fixture = fake
+                .fixtures
+                .iter()
+                .find(|fixture| fixture.from.to_lowercase().contains(&needle))?;
+            Some((address.clone(), json!(fixture.crm.clone()?)))
+        })
+        .collect();
+    Json(json!({ "facts": facts }))
+}
