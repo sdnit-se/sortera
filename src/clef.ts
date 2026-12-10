@@ -1,6 +1,26 @@
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schedule, Schema } from "effect";
 import { Decision, DecisionModel } from "effect/ai";
+import { HttpClient } from "effect/http";
 import { type Answers, type Config, type Facts, type Mail, NONE } from "./domain.ts";
+
+export class AllowanceUsedUp extends Data.TaggedError("AllowanceUsedUp") {}
+
+export const paced = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
+  HttpClient.retryTransient(
+    HttpClient.transform(client, (effect) =>
+      Effect.tapError(effect, (error) =>
+        error.response?.status !== 429
+          ? Effect.void
+          : error.response.text.pipe(
+              Effect.orElseSucceed(() => ""),
+              Effect.flatMap((body) =>
+                body.includes('"code":4006') ? Effect.die(new AllowanceUsedUp()) : Effect.void,
+              ),
+            ),
+      ),
+    ),
+    { times: 8, schedule: Schedule.exponential("1 second") },
+  );
 
 export const State = Schema.Struct({
   from: Schema.Struct({ name: Schema.String, address: Schema.String }),

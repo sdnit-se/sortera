@@ -1,7 +1,7 @@
 import { CloudflareClient, CloudflareDecisionModel } from "@effect/ai-cloudflare";
-import { Duration, Effect, Layer, Schedule } from "effect";
+import { Duration, Effect, Layer } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { ask } from "../src/clef.ts";
+import { ask, paced } from "../src/clef.ts";
 import { DEFAULTS, NONE, moves } from "../src/domain.ts";
 import { Gmail } from "../src/gmail.ts";
 import { preview } from "../src/work.ts";
@@ -10,9 +10,6 @@ import { FIXTURES, FRESH, type Fixture, HELD_OUT, ME, fakeCrm, fakeGmail } from 
 type Model = "clef" | "clef-flash";
 const DOLLARS_PER_MILLION_TOKENS: Record<Model, number> = { clef: 0.24, "clef-flash": 0.038 };
 const MOVING = DEFAULTS.labels.filter((label) => moves(label.action)).map((label) => label.key);
-
-const retried = (client: HttpClient.HttpClient) =>
-  HttpClient.retryTransient(client, { times: 8, schedule: Schedule.exponential("1 second") });
 
 const clef = (model: Model, retry: boolean) => {
   const calls: Array<{ ms: number; status: number }> = [];
@@ -31,7 +28,7 @@ const clef = (model: Model, retry: boolean) => {
   const layer = CloudflareDecisionModel.layer({ model }).pipe(
     Layer.provide(
       CloudflareClient.layerConfig({
-        transformClient: (client) => (retry ? retried(timed(client)) : timed(client)),
+        transformClient: (client) => (retry ? paced(timed(client)) : timed(client)),
       }),
     ),
     Layer.provide(FetchHttpClient.layer),
