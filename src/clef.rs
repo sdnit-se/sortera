@@ -129,8 +129,13 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
         questions.insert("who".into(), choice("Who sent this mail?", &offered));
     }
     if settled.what.is_none() {
-        let offered: Vec<_> =
-            WHAT.iter().filter(|(key, _)| !mail.is_reply || *key != "meeting").copied().collect();
+        let customer = settled.who == Some(Who::Customer);
+        let offered: Vec<_> = WHAT
+            .iter()
+            .filter(|(key, _)| !(mail.is_reply && *key == "meeting"))
+            .filter(|(key, _)| !(customer && *key == "inquiry"))
+            .copied()
+            .collect();
         questions.insert("what".into(), choice("What kind of mail is this?", &offered));
     }
     questions.insert(

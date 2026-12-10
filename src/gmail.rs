@@ -123,6 +123,19 @@ fn to_mail(message: Message, me: &str) -> Mail {
     let me = me.to_owned();
     let precedence = lower("precedence");
     let content = lower("content-type");
+    let signals = Signals {
+        list: !header("list-id").is_empty()
+            || !header("list-unsubscribe").is_empty()
+            || ["bulk", "list", "junk"].iter().any(|mark| precedence.contains(mark)),
+        automated: !["", "no"].contains(&lower("auto-submitted").as_str()),
+        no_reply: no_reply(&from_address),
+        calendar: content.contains("text/calendar")
+            || content.contains(".ics")
+            || lower("content-class").contains("calendarmessage")
+            || addresses(header("sender")).contains(&"calendar-notification@google.com".to_owned()),
+        from_own_domain: own_domain,
+    };
+    let bulk = signals.list || signals.automated || signals.no_reply;
     Mail {
         from_name: from.split('<').next().unwrap_or_default().replace('"', "").trim().to_owned(),
         to_me: if to.contains(&me) {
@@ -135,21 +148,10 @@ fn to_mail(message: Message, me: &str) -> Mail {
         recipients: to.len() + cc.len(),
         subject: header("subject").to_owned(),
         date: header("date").to_owned(),
-        is_reply: !header("in-reply-to").is_empty()
-            || ["re:", "sv:"].iter().any(|prefix| lower("subject").starts_with(prefix)),
-        signals: Signals {
-            list: !header("list-id").is_empty()
-                || !header("list-unsubscribe").is_empty()
-                || ["bulk", "list", "junk"].iter().any(|mark| precedence.contains(mark)),
-            automated: !["", "no"].contains(&lower("auto-submitted").as_str()),
-            no_reply: no_reply(&from_address),
-            calendar: content.contains("text/calendar")
-                || content.contains(".ics")
-                || lower("content-class").contains("calendarmessage")
-                || addresses(header("sender"))
-                    .contains(&"calendar-notification@google.com".to_owned()),
-            from_own_domain: own_domain,
-        },
+        is_reply: !bulk
+            && (!header("in-reply-to").is_empty()
+                || ["re:", "sv:"].iter().any(|prefix| lower("subject").starts_with(prefix))),
+        signals,
         category: message
             .label_ids
             .iter()

@@ -191,3 +191,33 @@ async fn a_written_reply_is_never_offered_as_a_calendar_message() {
     assert!(!offered("Sv: Samtal nästa vecka").contains(&"meeting".to_owned()));
     assert!(offered("Din export är klar").contains(&"meeting".to_owned()));
 }
+
+#[tokio::test]
+async fn an_automatic_mail_with_a_reply_subject_is_not_a_reply() {
+    let fake = Fake::new(fixtures("classes"));
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    assert_eq!(find(&mails, "r01").decision.action, Some(Action::SkipInbox));
+    assert_eq!(find(&mails, "r12").decision.action, Some(Action::SkipInbox));
+    let asked = fake.asked.lock().unwrap();
+    let state = |subject: &str| -> Value {
+        asked.iter().find(|body| body["state"]["subject"] == subject).unwrap()["state"].clone()
+    };
+    assert_eq!(state("Re: [shebang/crm] Fix pipeline export (#482)")["is_reply"], false);
+    assert_eq!(state("Re: Tid för intervju")["is_reply"], true);
+}
+
+#[tokio::test]
+async fn a_known_customer_is_not_offered_inquiry_since_both_mean_kunder() {
+    let fake = Fake::new(fixtures("classes"));
+    run(&fake, &Config::default()).await.unwrap();
+    let asked = fake.asked.lock().unwrap();
+    let offered = |subject: &str| -> Vec<String> {
+        let body = asked.iter().find(|body| body["state"]["subject"] == subject).unwrap();
+        body["questions"]["what"]["criteria"].as_object().unwrap().keys().cloned().collect()
+    };
+    assert!(
+        !offered("Avrop: två systemutvecklare enligt ramavtal 2025-14")
+            .contains(&"inquiry".to_owned())
+    );
+    assert!(offered("Behöver förstärka med två testare").contains(&"inquiry".to_owned()));
+}

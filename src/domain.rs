@@ -147,7 +147,6 @@ pub enum Held {
     Money,
     Known,
     Reply,
-    Needed,
     Unproven,
 }
 
@@ -172,7 +171,8 @@ pub struct Decision {
 pub struct Limits {
     pub who: f64,
     pub what: f64,
-    pub sure: f64,
+    pub clear: f64,
+    pub backed: f64,
     pub needs_me: f64,
     pub money: f64,
     pub money_holds: f64,
@@ -188,14 +188,15 @@ impl Model {
     }
 
     pub const fn limits(self) -> Limits {
-        let recruiting = match self {
-            Self::ClefFlash => 0.7,
-            Self::Clef => 0.5,
+        let (recruiting, clear) = match self {
+            Self::ClefFlash => (0.7, 0.87),
+            Self::Clef => (0.5, 0.65),
         };
         Limits {
             who: 0.7,
             what: 0.5,
-            sure: 0.85,
+            clear,
+            backed: 0.35,
             needs_me: 0.3,
             money: 0.5,
             money_holds: 0.3,
@@ -239,14 +240,24 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
 pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decision {
     let limits = config.model.limits();
     let who = (seen.p_who >= limits.who).then_some(seen.who);
+    let bulk = mail.signals.list || mail.signals.automated || mail.signals.no_reply;
+    let backed = match seen.what {
+        What::Notification => seen.who == Who::Service,
+        What::Newsletter => seen.needs_me <= limits.needs_me,
+        _ => false,
+    };
     let what = if seen.money >= limits.money {
         Some(What::Invoice)
     } else if seen.recruiting >= limits.recruiting {
         Some(What::Profile)
     } else {
-        (seen.p_what >= limits.what).then_some(seen.what)
+        let floor = match seen.what {
+            _ if backed => limits.backed,
+            What::Assignment if who == Some(Who::Customer) => limits.clear,
+            _ => limits.what,
+        };
+        (seen.p_what >= floor).then_some(seen.what)
     };
-    let surely_automatic = what == Some(What::Notification) && seen.p_what >= limits.sure;
     let label = config
         .rules
         .iter()
@@ -256,21 +267,16 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         })
         .and_then(|rule| rule.label.as_deref())
         .and_then(|key| config.labels.iter().find(|label| label.on && label.key == key));
-    let bulk = mail.signals.list || mail.signals.automated || mail.signals.no_reply;
     let held = match label {
         Some(label) if label.action.moves() => {
             if seen.money >= limits.money_holds {
                 Some(Held::Money)
             } else if facts.sender != Sender::Unknown {
                 Some(Held::Known)
-            } else if mail.is_reply {
+            } else if mail.is_reply && who != Some(Who::Service) {
                 Some(Held::Reply)
-            } else if bulk || who == Some(Who::Service) || surely_automatic {
-                None
-            } else if what != Some(What::Newsletter) {
+            } else if seen.p_what < limits.what || !(bulk || backed) {
                 Some(Held::Unproven)
-            } else if seen.needs_me > limits.needs_me {
-                Some(Held::Needed)
             } else {
                 None
             }
@@ -303,6 +309,7 @@ pub fn default_rules() -> Vec<Rule> {
         rule(Some(Who::Colleague), None, None),
         rule(None, Some(What::Newsletter), Some("nyhetsbrev")),
         rule(None, Some(What::Notification), Some("aviseringar")),
+        rule(Some(Who::Customer), Some(What::Assignment), Some("uppdrag")),
         rule(Some(Who::Customer), None, Some("kunder")),
         rule(Some(Who::Candidate), None, Some("kandidater")),
         rule(None, Some(What::Profile), Some("kandidater")),

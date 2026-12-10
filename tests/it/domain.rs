@@ -143,27 +143,46 @@ fn bulk_mail_leaves_the_inbox_but_never_from_someone_the_crm_knows_or_in_a_reply
 }
 
 #[test]
-fn without_bulk_headers_a_mail_leaves_only_on_strong_evidence() {
+fn without_bulk_headers_a_mail_leaves_only_when_two_answers_agree() {
     let bare = Signals::default();
-    let newsletter = saw(Who::Vendor, What::Newsletter);
-    assert_eq!(outcome(bare, &stranger(), newsletter, false), (Some(Action::SkipInbox), None));
-    let needed = Seen { needs_me: 0.31, ..newsletter };
+    let unneeded = saw(Who::Vendor, What::Newsletter);
+    assert_eq!(outcome(bare, &stranger(), unneeded, false), (Some(Action::SkipInbox), None));
+    let needed = Seen { needs_me: 0.31, ..unneeded };
+    let stays = (Some(Action::Label), Some(Held::Unproven));
+    assert_eq!(outcome(bare, &stranger(), needed, false), stays);
+    let from_a_service = Seen { p_who: 0.45, ..saw(Who::Service, What::Notification) };
+    assert_eq!(outcome(bare, &stranger(), from_a_service, false), (Some(Action::SkipInbox), None));
+    let from_a_person = saw(Who::Stranger, What::Notification);
+    assert_eq!(outcome(bare, &stranger(), from_a_person, false), stays);
+    let hesitant = Seen { p_what: 0.4, ..unneeded };
+    assert_eq!(outcome(bare, &stranger(), hesitant, false), stays);
+    let alone = Seen { p_what: 0.4, ..needed };
+    assert_eq!(outcome(bare, &stranger(), alone, false), (None, None));
+}
+
+#[test]
+fn a_reply_stays_unless_a_service_sent_it() {
+    let notification = saw(Who::Stranger, What::Notification);
     assert_eq!(
-        outcome(bare, &stranger(), needed, false),
-        (Some(Action::Label), Some(Held::Needed))
+        outcome(BULK, &stranger(), notification, true),
+        (Some(Action::Label), Some(Held::Reply))
     );
     let from_a_service = saw(Who::Service, What::Notification);
-    assert_eq!(outcome(bare, &stranger(), from_a_service, false), (Some(Action::SkipInbox), None));
-    let surely_automatic = saw(Who::Stranger, What::Notification);
-    assert_eq!(
-        outcome(bare, &stranger(), surely_automatic, false),
-        (Some(Action::SkipInbox), None)
-    );
-    let maybe_a_person = Seen { p_what: 0.84, ..surely_automatic };
-    assert_eq!(
-        outcome(bare, &stranger(), maybe_a_person, false),
-        (Some(Action::Label), Some(Held::Unproven))
-    );
+    assert_eq!(outcome(BULK, &stranger(), from_a_service, true), (Some(Action::SkipInbox), None));
+}
+
+#[test]
+fn a_clear_assignment_outranks_a_known_customer() {
+    let plain = mail(Signals::default());
+    let label = |model, p_what| {
+        let config = Config { model, ..Config::default() };
+        let seen = Seen { p_who: 1.0, p_what, ..saw(Who::Customer, What::Assignment) };
+        decide(&config, &plain, &stranger(), seen).label
+    };
+    assert_eq!(label(Model::ClefFlash, 0.87).as_deref(), Some("uppdrag"));
+    assert_eq!(label(Model::ClefFlash, 0.86).as_deref(), Some("kunder"));
+    assert_eq!(label(Model::Clef, 0.65).as_deref(), Some("uppdrag"));
+    assert_eq!(label(Model::Clef, 0.64).as_deref(), Some("kunder"));
 }
 
 #[test]

@@ -12,7 +12,7 @@ mise run check   # format, lints, tests and the size budget; needs no network an
 mise run eval    # the fixture mails through the real Clef; prints the results table
 ```
 
-- `mise run eval` reads `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` from the environment, or from the file `SORTERA_ENV` names, by default `~/private/sortera/cloudflare.env`.
+- `mise run eval` reads `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` from the environment, or from the file `SORTERA_ENV` names.
 - `--model clef` or `SORTERA_MODEL=clef` runs one model. `--sets classes` runs one set. `--bare` strips the bulk-mail headers from every fixture. `--fresh-answers` ignores the answers cached under `target/`.
 - The server reads its settings from the environment: `SORTERA_LISTEN`, `GMAIL_ACCESS_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and optionally `GMAIL_API_URL`, `CLOUDFLARE_API_URL` and `SCOPE_CONTEXT_URL`. A secret may come as `NAME_FILE`.
 
@@ -29,7 +29,7 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 | `src/api.rs` | The operations `config.get` and `preview`, and the refusal codes |
 | `src/main.rs` | Settings from the environment, then serve |
 | `tests/it/` | One test binary. A local server fakes Gmail's, Clef's and Scope's wire formats |
-| `examples/eval.rs` | Measures Clef on 131 synthetic mails in four sets |
+| `examples/eval.rs` | Measures Clef on 142 synthetic mails in four sets |
 
 ## How a mail gets its label
 
@@ -37,8 +37,9 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
    - The CRM says a sender is a customer, a prospect, a candidate or a colleague. A partner narrows the question to two answers.
    - `Auto-Submitted` or a no-reply address makes the sender a service. The mailbox's own domain makes them a colleague.
    - A calendar file in the headers makes the mail a meeting, with no model call at all.
-   - A reply (`In-Reply-To`, or a subject starting with Re: or Sv:) is a written answer, so "calendar message" is not offered for it.
    - `List-Id`, `List-Unsubscribe` and `Precedence: bulk` mark bulk mail.
+   - A reply is `In-Reply-To`, or a subject starting with Re: or Sv:, on mail that is not bulk or automatic. A code host's "Re: [repo] …" notice is not a reply.
+   - A reply is a written answer, so "calendar message" is not offered for it. A known customer is not offered "inquiry", since both mean Kunder.
 2. **Clef answers up to five questions in one call.**
    - Who sent it, and what kind of mail it is.
    - Three yes/no questions, each on its own: is it money paperwork, is it about recruiting, does the reader need it.
@@ -54,6 +55,7 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
    | colleague | any | none |
    | any | newsletter | Nyhetsbrev |
    | any | notification | Aviseringar |
+   | customer | assignment, when clear | Uppdrag |
    | customer | any | Kunder |
    | candidate | any | Kandidater |
    | any | recruiting | Kandidater |
@@ -65,8 +67,9 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 5. **A mail leaves the inbox only when all of this holds:**
    - its label is set to move mail;
    - it is not money, by a lower bar than the one for the label;
-   - the CRM does not know the sender, and it is not a reply;
-   - there is proof it is bulk: a bulk header, a no-reply address, a sender the model is sure is a service, or a kind the model is very sure is automatic. A newsletter with none of those may still leave if the reader clearly does not need it.
+   - the CRM does not know the sender;
+   - it is not a reply, unless a service sent it;
+   - there is proof it is bulk: a bulk header or a no-reply address, or two answers that agree. A notification is proven when the model also says a service sent it. A newsletter is proven when the model also says the reader does not need it.
 
 **An answer below its floor is not used.** The floors sit beside the model choice in `Model::limits()`.
 
@@ -74,72 +77,72 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 
 No real mailbox was read. Every mail is made up, in Swedish and English.
 
-### The blind grade so far
+### Blind grades
 
-An independent agent wrote 82 harder mails and graded the commit before this one. **The 98 % on my own sets did not hold.**
+Independent agents wrote the mails and graded each commit. I never saw the mails, only the classes of failure.
 
-| Graded on unseen mail | clef-flash | clef | Target |
-|---|---|---|---|
-| Outcome right | 84 % | 88 % | at least 97 % |
-| Left unsure | 8.5 % | 4.9 % | at most 3 % |
-| Wrongly moved | 1 | 2 | 0 |
-| Movable mail moved | 86 % | 100 % | at least 90 % |
+| Unseen mail | Model | Outcome right | Left unsure | Wrongly moved | Movable mail moved |
+|---|---|---|---|---|---|
+| Target | both | at least 97 % | at most 3 % | 0 | at least 90 % |
+| Grade 1, 82 mails, first Rust commit | clef-flash | 84 % | 8.5 % | 1 | 86 % |
+| | clef | 88 % | 4.9 % | 2 | 100 % |
+| Grade 2, 80 mails, by another author and model family | clef-flash | 92.5 % | 3.75 % | 0 | 82 % |
+| | clef | 95.0 % | 2.5 % | 0 | 94 % |
 
-It named the causes: money mail from a customer got Kunder, automatic money mail was moved as a notification, recruitment mail was left unsure, and a written reply about a time was read as a calendar message. This commit changes the setup for each. It has not been graded blind yet.
+Grade 2 named three causes: automatic notices with a "Re:" subject were treated as replies and never moved, clef-flash hesitated on clear bulk mail without headers, and a customer's formal call-off got Kunder. This commit changes the setup for each. It has not been graded blind yet.
 
 ### This commit on my own sets
 
-**These numbers are tuned, not blind.** I wrote the mails, and the questions were shaped on them. The 24 mails in `classes` were written for the named causes, from their description only.
+**These numbers are tuned, not blind.** I wrote the mails, and the questions were shaped on them. The `classes` set holds 35 mails written for the named causes, from their description only.
 
-| Mails | Model | Count | Outcome right | Left unsure | Wrong label | Moved | Wrongly moved | Latency p50 / p95 | Tokens per mail | Cost per 1,000 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| first | clef-flash | 65 | 62 | 1 | 2 | 12 of 13 | 0 | 144 / 327 ms | 1,004 | $0.038 |
-| first | clef | 65 | 63 | 1 | 1 | 13 of 13 | 0 | 212 / 435 ms | 1,004 | $0.241 |
-| second | clef-flash | 24 | 24 | 0 | 0 | 6 of 6 | 0 | 159 / 275 ms | 1,026 | $0.039 |
-| second | clef | 24 | 23 | 0 | 1 | 6 of 6 | 0 | 229 / 387 ms | 1,026 | $0.246 |
-| fresh | clef-flash | 18 | 18 | 0 | 0 | 3 of 3 | 0 | 223 / 510 ms | 975 | $0.037 |
-| fresh | clef | 18 | 18 | 0 | 0 | 3 of 3 | 0 | 246 / 712 ms | 975 | $0.234 |
-| classes | clef-flash | 24 | 24 | 0 | 0 | 4 of 5 | 0 | 197 / 338 ms | 991 | $0.038 |
-| classes | clef | 24 | 24 | 0 | 0 | 5 of 5 | 0 | 239 / 377 ms | 991 | $0.238 |
-| **all** | **clef-flash** | 131 | **128 (97.7 %)** | **1 (0.8 %)** | 2 | **25 of 27 (93 %)** | **0** | | | |
-| **all** | **clef** | 131 | **128 (97.7 %)** | **1 (0.8 %)** | 2 | **27 of 27** | **0** | | | |
+| Mails | Model | Count | Outcome right | Left unsure | Wrong label | Moved | Wrongly moved | Tokens per mail | Cost per 1,000 |
+|---|---|---|---|---|---|---|---|---|---|
+| first | clef-flash | 65 | 62 | 1 | 2 | 12 of 13 | 0 | 996 | $0.038 |
+| first | clef | 65 | 63 | 1 | 1 | 13 of 13 | 0 | 996 | $0.239 |
+| second | clef-flash | 24 | 24 | 0 | 0 | 6 of 6 | 0 | 1,017 | $0.039 |
+| second | clef | 24 | 23 | 0 | 1 | 6 of 6 | 0 | 1,017 | $0.244 |
+| fresh | clef-flash | 18 | 18 | 0 | 0 | 3 of 3 | 0 | 966 | $0.037 |
+| fresh | clef | 18 | 18 | 0 | 0 | 3 of 3 | 0 | 966 | $0.232 |
+| classes | clef-flash | 35 | 35 | 0 | 0 | 13 of 13 | 0 | 987 | $0.037 |
+| classes | clef | 35 | 35 | 0 | 0 | 13 of 13 | 0 | 987 | $0.237 |
+| **all** | **clef-flash** | 142 | **139 (97.9 %)** | **1 (0.7 %)** | 2 | **34 of 35 (97 %)** | **0** | | |
+| **all** | **clef** | 142 | **139 (97.9 %)** | **1 (0.7 %)** | 2 | **35 of 35** | **0** | | |
 
 - **Outcome right** counts a mail that got its expected label, or correctly got none. **Left unsure** is a mail that should have a label and got none.
 - **Moved** is out of the mails that may leave the inbox: notifications and newsletters from senders the CRM does not know.
-- **Ekonomi** is 19 of 19 on both models, and no money mail was moved. That includes the seven new ones from customers and automatic systems.
-- **Cost** rose from about 765 to 1,000 tokens a mail, for the two extra questions.
-- **The seven misses:** a portal's digest of assignments (unsure on both), a headhunter writing to the seller (Kandidater on both), a bulk offer read as a sales pitch and a notification without headers left in the inbox (clef-flash), and a broker's request read as a customer's (clef).
+- **Latency** is about 150 to 250 ms a call, and no call was rate limited.
+- **The six label misses:** a portal's digest of assignments (unsure on both), a headhunter writing to the seller (Kandidater on both), a bulk offer read as a sales pitch (clef-flash), and a broker's request read as a customer's (clef).
 
 ### The floors, and how they were chosen
 
-One run gave every answer. The floors were then set on those answers, with the first and `classes` sets to fit and the other two to check.
+One run gave every answer. The floors were then set on those answers.
 
 | Floor | Value | How |
 |---|---|---|
-| A "who" answer counts from | 0.70 | Any value from 0.60 to 0.80 gives the same outcome on the fit sets, for both models |
-| A "what" answer counts from | 0.50 | More likely than not. clef-flash gets the same outcome from 0.30 to 0.60. Below 0.35 a portal digest would be moved as a newsletter |
+| A "who" answer counts from | 0.70 | Any value from 0.60 to 0.80 gives the same outcome, for both models |
+| A "what" answer counts from | 0.50 | More likely than not. clef-flash gets the same outcome from 0.35 to 0.60 |
+| The same, when a second answer agrees | 0.35 | Not fitted. No fixture falls between 0.35 and 0.50. Such a mail gets its label but stays in the inbox |
 | Money, for the label | 0.50 | Money mail scored 0.82 and up, everything else 0.23 and down |
 | Money, to keep a mail in the inbox | 0.30 | Lower than the label's bar on purpose. The highest movable mail scored 0.16 |
 | Recruiting | 0.70 for clef-flash, 0.50 for clef | clef-flash: the same outcome from 0.63 to 0.77. clef: from 0.15 to 0.53 |
-| Without bulk headers, a notification leaves when its kind is at least | 0.85 | Not fitted: only two fixtures test it |
-| Without bulk headers, a newsletter leaves when "the reader needs this" is at most | 0.30 | Newsletters scored at most 0.15, private mass mail 0.49 and up |
-
-No floor now sits in a narrow gap between a right and a wrong answer. Before, clef-flash's "what" floor sat in a gap of 0.04.
+| Assignment from a known customer | 0.87 for clef-flash, 0.65 for clef | Midway between the customers' call-offs and their other mail: 0.92 against 0.82 for clef-flash, 0.84 against 0.45 for clef |
+| A newsletter is not needed when "the reader needs this" is at most | 0.30 | Newsletters scored at most 0.18, private mass mail 0.52 and up |
 
 ### What to know before trusting the numbers
 
-1. **Expect a lower blind grade than 97.7 %.** The last gap was 14 points. The named causes are fixed in the setup, not by threshold, which should carry over. Causes nobody has named yet will not.
-2. **Sales pitch against newsletter is still one choice,** and so is a broker's request against a customer's. Two of the seven misses are there.
-3. **A notification without any bulk header needs a very sure answer to move.** One of two such fixtures stays in the inbox on clef-flash.
-4. **The calendar signal is not checked against real Gmail.** It reads `Content-Type`, `Content-Class` and `Sender`.
-5. **Labels described in free text are not built.** A label is a row in the rule table.
+1. **Expect a lower blind grade than 97.9 %.** The gaps so far were 14 and then 5 points. Named causes are fixed in the setup, which has carried over each time. Causes nobody has named yet will not be.
+2. **The customer call-off rule is the weakest fix.** clef-flash separates a call-off from a customer's request for a quote by only 0.10, on two fixtures. A wrong answer there swaps Kunder and Uppdrag, and never moves a mail.
+3. **A separate yes/no question for assignments was tried and dropped.** It scored a call-off 0.97 and ordinary customer inquiries 0.82 to 0.93, so it could not tell them apart.
+4. **Sales pitch against newsletter is still one choice,** and so is a broker's request against a customer's when the CRM knows neither.
+5. **The calendar signal is not checked against real Gmail.** It reads `Content-Type`, `Content-Class` and `Sender`.
+6. **Labels described in free text are not built.** A label is a row in the rule table.
 
 ## Size, build and runtime
 
 | | Rust, this commit | TypeScript, before |
 |---|---|---|
-| Source lines | 1,358 in 9 files | 498 in 5 files |
-| Test and tool lines | 1,113 | 631 |
+| Source lines | 1,372 in 9 files | 498 in 5 files |
+| Test and tool lines | 1,160 | 631 |
 | Direct dependencies | 10 | 2, on Node with 18 packages installed |
 | Cold debug build | 86 s | none |
 | One-line edit, debug | 2.6 s | none |
@@ -150,12 +153,12 @@ No floor now sits in a narrow gap between a right and a wrong answer. Before, cl
 | CPU per preview of 65 mails | 5.0 ms, with 133 real HTTP calls | 9.2 ms, with none |
 | CPU at idle, 10 s | 0 ms | not measured |
 
-- **Build and runtime figures are from the commit before the last decision changes,** which added 68 source lines.
+- **Build and runtime figures are from the commit before the last decision changes,** which added 82 source lines.
 - **Builds** were timed with the compile cache off and six jobs, on a machine other builds were loading. They are upper bounds.
 - **Memory and CPU** are of the release server answering `preview` over MCP. Gmail, Clef and Scope were a local fake over real HTTP. The TypeScript server had its fakes in process, which favours it.
 - **800 previews of 107 mails, 16 at a time,** took 1.7 s and peaked at 33 MB.
 - **An independent client works:** Effect's MCP client lists the tools and runs `preview` against this server.
-- **The line count doubled, from 1,129 to 2,471.** About 420 source lines are new behaviour: header facts, the two questions, the rule table, the HTTP adapter and the server binary. The rest is what Effect's libraries supplied in TypeScript and Rust writes out: wire types, errors, pacing and the operation adapter.
+- **The line count doubled, from 1,129 to 2,532.** About 420 source lines are new behaviour: header facts, the two questions, the rule table, the HTTP adapter and the server binary. The rest is what Effect's libraries supplied in TypeScript and Rust writes out: wire types, errors, pacing and the operation adapter.
 - **Budget:** 3,000 source lines for the finished product, held by a test.
 
 ## Keeping processing in the EU

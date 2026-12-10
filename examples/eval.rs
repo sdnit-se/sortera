@@ -55,9 +55,7 @@ async fn forward(
 }
 
 fn secrets() -> (String, String) {
-    let path = std::env::var("SORTERA_ENV").unwrap_or_else(|_| {
-        format!("{}/private/sortera/cloudflare.env", std::env::var("HOME").unwrap())
-    });
+    let path = std::env::var("SORTERA_ENV").unwrap_or_default();
     let file = std::fs::read_to_string(path).unwrap_or_default();
     let read = |name: &str| {
         std::env::var(name).ok().unwrap_or_else(|| {
