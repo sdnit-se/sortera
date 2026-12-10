@@ -73,7 +73,7 @@ async fn the_model_gets_headers_facts_and_the_snippet_and_is_not_asked_what_they
             ]
         );
         assert!(body["state"]["text"].as_str().unwrap().chars().count() <= 200);
-        assert_eq!(body["model"], "clef-flash");
+        assert_eq!(body["model"], "clef");
     }
     let customer = about("Fråga om tidrapporten");
     assert_eq!(customer["state"]["recipients"], 2);
@@ -97,11 +97,11 @@ async fn the_model_gets_headers_facts_and_the_snippet_and_is_not_asked_what_they
 }
 
 #[tokio::test]
-async fn a_mailbox_can_choose_the_larger_model() {
+async fn a_mailbox_can_choose_the_smaller_model() {
     let fake = only("k5");
-    let config = Config { model: Model::Clef, ..Config::default() };
+    let config = Config { model: Model::ClefFlash, ..Config::default() };
     run(&fake, &config).await.unwrap();
-    assert_eq!(fake.asked.lock().unwrap()[0]["model"], "clef");
+    assert_eq!(fake.asked.lock().unwrap()[0]["model"], "clef-flash");
 }
 
 #[tokio::test]

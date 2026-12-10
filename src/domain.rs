@@ -13,8 +13,8 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Model {
-    #[default]
     ClefFlash,
+    #[default]
     Clef,
 }
 

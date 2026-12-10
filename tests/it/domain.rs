@@ -82,7 +82,7 @@ fn who_sent_a_mail_and_what_it_is_give_its_label() {
 
 #[test]
 fn an_answer_the_model_is_unsure_of_is_not_used() {
-    let config = Config::default();
+    let config = Config { model: Model::ClefFlash, ..Config::default() };
     let plain = mail(Signals::default());
     let label = |config: &Config, seen| decide(config, &plain, &stranger(), seen).label;
     let unsure_who = Seen { p_who: 0.69, ..saw(Who::Customer, What::Pitch) };
