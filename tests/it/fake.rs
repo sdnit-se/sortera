@@ -82,6 +82,7 @@ pub fn answers(asked: &Value, who: &str, what: &str, flags: [f64; 3]) -> Value {
         ("now", json!({ "type": "noul", "noul": 0.02 })),
         ("money", json!({ "type": "noul", "noul": flags[1] })),
         ("recruiting", json!({ "type": "noul", "noul": flags[2] })),
+        ("many", json!({ "type": "noul", "noul": if what == "newsletter" { 0.9 } else { 0.1 } })),
     ] {
         if asked["questions"].get(question).is_some() {
             given.insert(question.to_owned(), value);

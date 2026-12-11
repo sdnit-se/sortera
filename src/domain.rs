@@ -134,6 +134,7 @@ pub struct Seen {
     pub now: f64,
     pub money: f64,
     pub recruiting: f64,
+    pub many: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,6 +176,7 @@ pub struct Decision {
     pub now: f64,
     pub money: f64,
     pub recruiting: f64,
+    pub many: f64,
     pub outcome: Outcome,
     pub label: Option<String>,
     pub action: Option<Action>,
@@ -187,8 +189,8 @@ pub struct Limits {
     pub what: f64,
     pub clear: f64,
     pub backed: f64,
-    pub needs_me: f64,
     pub asked: f64,
+    pub many: f64,
     pub now: f64,
     pub money: f64,
     pub money_holds: f64,
@@ -204,17 +206,17 @@ impl Model {
     }
 
     pub const fn limits(self) -> Limits {
-        let (recruiting, clear) = match self {
-            Self::ClefFlash => (0.65, 0.87),
-            Self::Clef => (0.5, 0.65),
+        let (recruiting, clear, many) = match self {
+            Self::ClefFlash => (0.65, 0.87, 0.8),
+            Self::Clef => (0.5, 0.65, 0.6),
         };
         Limits {
             who: 0.7,
             what: 0.5,
             clear,
             backed: 0.35,
-            needs_me: 0.3,
             asked: 0.75,
+            many,
             now: 0.3,
             money: 0.5,
             money_holds: 0.3,
@@ -234,6 +236,7 @@ impl Settled {
             now: 0.0,
             money: 0.0,
             recruiting: 0.0,
+            many: 0.0,
         })
     }
 }
@@ -262,7 +265,7 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
     let bulk = mail.signals.list || mail.signals.automated || mail.signals.no_reply;
     let backed = match seen.what {
         What::Notification => seen.who == Who::Service,
-        What::Newsletter => seen.needs_me <= limits.needs_me,
+        What::Newsletter => seen.many >= limits.many,
         _ => false,
     };
     let what = if seen.money >= limits.money {
@@ -322,6 +325,7 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         now: seen.now,
         money: seen.money,
         recruiting: seen.recruiting,
+        many: seen.many,
         outcome,
         label: label.map(|label| label.key.clone()),
         action: label.map(|label| if held.is_some() { Action::Label } else { label.action }),

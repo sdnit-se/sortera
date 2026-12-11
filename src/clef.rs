@@ -88,6 +88,7 @@ struct Answers {
     now: Noul,
     money: Noul,
     recruiting: Noul,
+    many: Noul,
 }
 
 #[derive(Deserialize)]
@@ -156,8 +157,19 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
             "type": "noul",
             "instructions": "Is the recipient asked personally to do something?",
             "criteria": {
-                "true": "A person writes to the recipient, or a tool's notice says a named person mentioned the recipient, gave them a task or asked for their review, or a system asks the recipient to approve something.",
-                "false": "Mail to many, offers and newsletters, also when they ask the reader to act, and notices about activity: summaries, digests, reminders, completed tasks, unread counts, and comments that ask the recipient nothing.",
+                "true": "A person writes to the recipient, or a tool's notice says a named person mentioned the recipient, gave them a task, asked for their review or invited them to join a workspace, team, shared space or document, or a system asks the recipient to approve something.",
+                "false": "Mail to many, offers and newsletters, also when they ask the reader to act, and notices about activity: summaries, digests, reminders, completed tasks, unread counts, an invitation someone else accepted, and comments that ask the recipient nothing.",
+            },
+        }),
+    );
+    questions.insert(
+        "many".into(),
+        json!({
+            "type": "noul",
+            "instructions": "Was this mail written for many recipients?",
+            "criteria": {
+                "true": "The same text goes to many people: a newsletter, a mailing, an advertisement or an automatic notice, also when it greets the reader by name or is signed by one person.",
+                "false": "A person wrote it to the recipient alone, also about their own company or product.",
             },
         }),
     );
@@ -168,7 +180,7 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
             "instructions": "Must the recipient see this mail at once, before it is filed away?",
             "criteria": {
                 "true": "It carries a one-time code or a link to sign in or verify an address; it warns that a password, a login, an admin or a security setting changed on an account; it says an action is required to keep a service, domain or account working; it warns that spending passed a budget or a cost limit; it says a new document or message waits from an insurer, a bank or an authority; or it gives the recipient new access to edit or comment on a shared document or folder. It counts also inside an advertisement.",
-                "false": "Anything else, also offers and newsletters with urgent words or a deadline, product news, a welcome, an account that is ready or active, a recommendation, an accepted invitation, summaries, digests and reports, also about security or e-mail delivery, comments and mentions, deliveries, closed support tickets, and a link or access that will expire.",
+                "false": "Anything else, also offers and newsletters with urgent words or a deadline, product news, a welcome, an account that is ready or active, a recommendation, an accepted invitation, summaries, digests and reports, also about security or e-mail delivery, comments and mentions, deliveries, voicemail, closed support tickets, and a link or access that will expire.",
             },
         }),
     );
@@ -248,6 +260,7 @@ impl Clef {
                 now: answers.now.noul,
                 money: answers.money.noul,
                 recruiting: answers.recruiting.noul,
+                many: answers.many.noul,
             },
             usage.input_tokens,
         ))

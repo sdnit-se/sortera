@@ -30,6 +30,7 @@ fn saw(who: Who, what: What) -> Seen {
         now: 0.02,
         money: 0.02,
         recruiting: 0.02,
+        many: 0.9,
     }
 }
 
@@ -152,18 +153,18 @@ fn bulk_mail_leaves_the_inbox_but_never_from_someone_the_crm_knows_or_in_a_reply
 #[test]
 fn without_bulk_headers_a_mail_leaves_only_when_two_answers_agree() {
     let bare = Signals::default();
-    let unneeded = saw(Who::Vendor, What::Newsletter);
-    assert_eq!(outcome(bare, &stranger(), unneeded, false), (Some(Action::SkipInbox), None));
-    let needed = Seen { needs_me: 0.31, ..unneeded };
+    let mailing = saw(Who::Vendor, What::Newsletter);
+    assert_eq!(outcome(bare, &stranger(), mailing, false), (Some(Action::SkipInbox), None));
+    let to_me_alone = Seen { many: 0.59, ..mailing };
     let stays = (Some(Action::Label), Some(Held::Unproven));
-    assert_eq!(outcome(bare, &stranger(), needed, false), stays);
+    assert_eq!(outcome(bare, &stranger(), to_me_alone, false), stays);
     let from_a_service = Seen { p_who: 0.45, ..saw(Who::Service, What::Notification) };
     assert_eq!(outcome(bare, &stranger(), from_a_service, false), (Some(Action::SkipInbox), None));
     let from_a_person = saw(Who::Stranger, What::Notification);
     assert_eq!(outcome(bare, &stranger(), from_a_person, false), stays);
-    let hesitant = Seen { p_what: 0.4, ..unneeded };
+    let hesitant = Seen { p_what: 0.4, ..mailing };
     assert_eq!(outcome(bare, &stranger(), hesitant, false), stays);
-    let alone = Seen { p_what: 0.4, ..needed };
+    let alone = Seen { p_what: 0.4, ..to_me_alone };
     assert_eq!(outcome(bare, &stranger(), alone, false), (None, None));
 }
 
