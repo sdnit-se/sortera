@@ -1,6 +1,6 @@
 # Sortera
 
-Sortera labels and tidies a person's Gmail with Cloudflare's decision model Clef. This slice previews a mailbox: it reads the latest mails' headers and Gmail's snippet, decides a label for each, and says what it would do. It cannot change Gmail and reads no mail body. The source holds no call that could, and tests fail if one appears.
+Sortera labels and tidies a person's Gmail with Cloudflare's decision model Clef. This slice previews a mailbox: it reads the latest mails' headers and Gmail's snippet, decides a label for each, and says what it would do. It cannot change Gmail and reads no mail body. Before a mail without bulk headers would move, it asks Gmail whether the reader has sent mail to that sender, and gets ids only. The source holds no call that could, and tests fail if one appears.
 
 It is written in Rust and is the small reference for Shebang's other Rust servers. The conventions are in `rust-architecture.md` and the product design in `mail-organizer-design.md`, both kept outside this repository for now.
 
@@ -31,12 +31,13 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 | `src/api.rs` | The operations `config.get` and `preview`, and the refusal codes |
 | `src/main.rs` | Settings from the environment, then serve |
 | `tests/it/` | One test binary. A local server fakes Gmail's, Clef's and Scope's wire formats |
-| `examples/eval.rs` | Measures Clef on 239 synthetic mails in seven sets |
+| `examples/eval.rs` | Measures Clef on 245 synthetic mails in seven sets |
 
 ## How a mail gets its label
 
 1. **Headers and the CRM speak first.** They settle what they can, and the model is not asked about it.
    - The CRM says a sender is a customer, a prospect, a candidate or a colleague. A partner narrows the question to two answers.
+   - The reader's own sent mail says a sender is a correspondent. Only a mail that is about to move and has no bulk header is checked, with one Gmail search for one sent mail to that address, ids only. The fact is about the address, not the domain, so a company's newsletter still moves when the reader writes to people there.
    - `Auto-Submitted` or a no-reply address makes the sender a service. The mailbox's own domain makes them a colleague.
    - A calendar file in the headers makes the mail a meeting, with no model call at all.
    - `List-Id`, `List-Unsubscribe` and `Precedence: bulk` mark bulk mail.
@@ -76,7 +77,7 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
    - its label is set to move mail;
    - the model does not say the reader must see it at once, or that the reader is asked personally to do something;
    - it is not money, by a lower bar than the one for the label;
-   - the CRM does not know the sender;
+   - neither the CRM nor the reader's sent mail knows the sender;
    - it is not from the mailbox's own domain;
    - it is not a reply, unless a service sent it;
    - there is proof it is bulk: a bulk header or a no-reply address, or two answers that agree. A notification is proven when the model also says a service sent it. A newsletter is proven when the model also says it was written for many.
@@ -86,7 +87,7 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 ## What a decision says
 
 - `outcome` is `labelled` when a rule gave a label, `alone` when a rule says to leave the mail alone, and `undecided` when no rule matched because an answer fell below its floor. Private mail, a colleague's own mail and a conversation between people are left alone on purpose. Both `alone` and `undecided` mean no label, and the mail stays in the inbox.
-- `held` says why a mail with a moving label stays: `now`, `asked`, `money`, `known`, `internal`, `reply` or `unproven`, checked in that order.
+- `held` says why a mail with a moving label stays: `now`, `asked`, `money`, `known`, `internal`, `reply` or `unproven`, checked in that order. `known` means the CRM or the reader's sent mail knows the sender.
 
 ## Results, 11 December 2026
 
@@ -121,11 +122,11 @@ Commit 3492ba6 was built against these classes, with the `notices` set and the p
 4. **A personal mail moved as a newsletter.** One person wrote to the reader about their own company's platform, with no bulk header. The model said newsletter at 0.53 and "nobody asks the reader anything", which was the whole proof. A newsletter without bulk headers now needs the model to say it was written for many (see above).
 5. **A pending invitation from a named person moved,** with "must see it at once" at 0.28, just under its floor. A pending invitation is now a personal ask, held as `asked` with answers from 0.89 up.
 
-This commit is built against these two. The `people` set is written for them.
+Commit acb0b97 was built against these two, with the `people` set. Its preview of the same mailbox held the invitation and moved the accepted ones, but the personal mail in 4 still moved. It was written to a small group in a project, so "written for many" was true of it at 0.75. The mailbox knew better: the reader writes to that person, as the same sender's other mails show. This commit asks the reader's sent mail instead of the model, and holds mail from a correspondent as `known`, the same hold a CRM fact gives.
 
 ### This commit on my own sets
 
-**These numbers are tuned, not blind.** I wrote the mails, and the questions were shaped on them. The `classes` set holds 35 mails written for the named causes, from their description only. The `attention` set holds 43 mails written for the first real mailbox's kinds of failure, with their hard neighbours: advertising that says "action required", a sign-in code inside an advertisement, a newsletter from the own domain and a colleague writing about a document. The `notices` set holds 37 mails for the second preview's classes: eight pairs that differ only in snippet details, direct asks from tools, activity from the same tools, and welcomes and confirmations. The `people` set holds 17 mails from named people at other companies: personal product mails without bulk headers, personal-style newsletters that may move, pending invitations sent from a person's own address, and accepted invitations.
+**These numbers are tuned, not blind.** I wrote the mails, and the questions were shaped on them. The `classes` set holds 35 mails written for the named causes, from their description only. The `attention` set holds 43 mails written for the first real mailbox's kinds of failure, with their hard neighbours: advertising that says "action required", a sign-in code inside an advertisement, a newsletter from the own domain and a colleague writing about a document. The `notices` set holds 37 mails for the second preview's classes: eight pairs that differ only in snippet details, direct asks from tools, activity from the same tools, and welcomes and confirmations. The `people` set holds 23 mails from named people at other companies: personal product mails without bulk headers, personal-style newsletters that may move, pending invitations sent from a person's own address, accepted invitations, two group mails about a product from people the reader writes to, the same mails from addresses the reader never wrote to, and two newsletters from companies whose people the reader writes to.
 
 | Mails | Model | Count | Outcome right | Undecided | Left alone | Wrong label | Moved | Wrongly moved | Tokens per mail | Cost per 1,000 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -141,10 +142,10 @@ This commit is built against these two. The `people` set is written for them.
 | attention | clef | 43 | 40 | 0 | 4 | 3 | 10 of 10 | 0 | 1,448 | $0.348 |
 | notices | clef-flash | 37 | 33 | 0 | 0 | 4 | 21 of 21 | 0 | 1,400 | $0.053 |
 | notices | clef | 37 | 37 | 0 | 0 | 0 | 21 of 21 | 0 | 1,400 | $0.336 |
-| people | clef-flash | 17 | 14 | 1 | 0 | 2 | 4 of 4 | 0 | 1,576 | $0.060 |
-| people | clef | 17 | 14 | 1 | 0 | 2 | 3 of 4 | 0 | 1,576 | $0.378 |
-| **all** | **clef-flash** | 239 | **220 (92.1 %)** | **7 (2.9 %)** | 13 | 12 | **57 of 64 (89 %)** | **0** | | |
-| **all** | **clef** | 239 | **229 (95.8 %)** | **3 (1.3 %)** | 16 | 7 | **61 of 64 (95 %)** | **0** | | |
+| people | clef-flash | 23 | 20 | 1 | 0 | 2 | 8 of 8 | 0 | 1,567 | $0.060 |
+| people | clef | 23 | 20 | 1 | 0 | 2 | 7 of 8 | 0 | 1,567 | $0.376 |
+| **all** | **clef-flash** | 245 | **226 (92.2 %)** | **7 (2.9 %)** | 13 | 12 | **61 of 68 (90 %)** | **0** | | |
+| **all** | **clef** | 245 | **235 (95.9 %)** | **3 (1.2 %)** | 16 | 7 | **65 of 68 (96 %)** | **0** | | |
 
 - **Outcome right** counts a mail that got its expected label, or correctly got none, and was not undecided. **Undecided** is a mail no rule could decide, whatever was expected. **Left alone** is a mail a rule left without a label on purpose; it is counted as right or wrong as well.
 - **Moved** is out of the mails that may leave the inbox: notifications and newsletters from senders the CRM does not know, not from the own domain, and not of a kind the reader must see at once or is asked to act on.
@@ -154,25 +155,23 @@ This commit is built against these two. The `people` set is written for them.
 - **The five unsure on attention with clef-flash** all stay in the inbox: two sign-in or verify mails read as pitches, an insurer's document notice, and two conversations it could not place.
 - **Latency** is about 200 to 300 ms a call, and no call was rate limited.
 
-**Against commit 3492ba6:**
+**Against commit acb0b97:**
 
 | Set | | clef-flash before | clef-flash now | clef before | clef now |
 |---|---|---|---|---|---|
 | Six older sets, 222 mails | Outcome right | 206 | 206 | 215 | 215 |
-| | Undecided | 5 | 6 | 2 | 2 |
+| | Undecided | 6 | 6 | 2 | 2 |
 | | Moved | 53 of 60 | 53 of 60 | 58 of 60 | 58 of 60 |
 | | Wrongly moved | 0 | 0 | 0 | 0 |
-| people, 17 mails | Outcome right | 14 | 14 | 14 | 14 |
-| | Undecided | 1 | 1 | 0 | 1 |
-| | Moved | 4 of 4 | 4 of 4 | 3 of 4 | 3 of 4 |
-| | Wrongly moved | 1 | 0 | 1 | 0 |
-| Six older sets, every header stripped (`--bare`) | Moved | 53 of 60 | 53 of 60 | 57 of 60 | 58 of 60 |
-| | Wrongly moved | 0 | 0 | 0 | 0 |
-| | Tokens per mail | 1,260 to 1,436 | 1,400 to 1,576 | the same | the same |
+| people, 23 mails | Outcome right | 20 | 20 | 20 | 20 |
+| | Undecided | 1 | 1 | 1 | 1 |
+| | Moved | 8 of 8 | 8 of 8 | 7 of 8 | 7 of 8 |
+| | Wrongly moved | 2 | 0 | 2 | 0 |
+| | Sent-mail checks | none | 10 | none | 9 |
 
-- **The wrongful moves before** are the two new classes: a terse pending invitation on clef-flash, and a personal product mail read as a newsletter at 0.84 on clef. A floor on the newsletter answer alone would not have held the second one.
-- **One more undecided on clef-flash:** a newsletter it read as a pitch at 0.50, against a floor of 0.50. It stays in the inbox, as it did as a pitch.
-- **Cost:** still one Clef call a mail. The new question and the invitation criteria add about 140 tokens a mail: $0.35 instead of $0.31 per 1,000 mails with clef, and $0.055 instead of $0.050 with clef-flash.
+- **The model's answers are the same as before;** only the fact is new. The two wrongful moves before are the correspondents' group mails, with "written for many" at 0.82 to 0.89.
+- **Sent-mail checks:** 18 of the 245 mails on clef, 17 on clef-flash, one Gmail list call each. None in the first three sets, whose movable mail all has bulk headers. On the real mailbox, 82 of 200 mails would move; only those without a bulk header are checked. Each call is about as cheap as the call that lists the latest mails, and it runs in the same five-at-a-time stream, so I expect well under a second per 200 mails. That is an estimate; I did not call the real Gmail.
+- **"Written for many" stays, for now.** Without it, and with "nobody asks the reader anything" as a newsletter's proof again, the sets were not as good: a stranger's one-to-one product mail ("Hej Erik! Jag ville berätta vad vi har byggt …") moved as a newsletter on both models, and the sent-mail fact cannot hold a stranger. Removing it would save about 140 tokens a mail, $0.035 per 1,000 with clef.
 
 ### The floors, and how they were chosen
 
@@ -201,14 +200,14 @@ One run gave every answer. The floors were then set on those answers.
 6. **Labels described in free text are not built.** A label is a row in the rule table.
 7. **"Must see it at once" is tuned on my own 43 mails.** Real codes and notices, in other languages or buried in longer text, may score lower. The next real preview should count `held: now` against the 19 known cases.
 8. **Some movable mail sits near the "must see it at once" floor of 0.30.** An expiring share link and a voicemail on clef scored 0.26 to 0.34 across wording changes; voicemail is now named as may-move. Kinds like these can land on both sides of the hold on real mail. Raising the floor to about 0.5 would clear them, but would also move any real code or security notice that scores between 0.3 and 0.5, so I left it.
-9. **"Asked personally" and "written for many" are tuned on my own mails.** clef-flash keeps 0.08 between a personal product mail and its floor for "written for many". "Asked personally" has 0.15 between the lowest direct ask and the highest movable mail, with the floor nearer the movable side.
+9. **"Asked personally" and "written for many" are tuned on my own mails, and "written for many" did not hold the real group mail.** It is true of a small project group; only the sent-mail fact held that. clef-flash keeps 0.08 between a personal product mail and its floor for "written for many". "Asked personally" has 0.15 between the lowest direct ask and the highest movable mail, with the floor nearer the movable side.
 
 ## Size, build and runtime
 
 | | Rust, this commit | TypeScript, before |
 |---|---|---|
-| Source lines | 1,442 in 10 files | 498 in 5 files |
-| Test and tool lines | 1,297 | 631 |
+| Source lines | 1,457 in 10 files | 498 in 5 files |
+| Test and tool lines | 1,337 | 631 |
 | Direct dependencies | 10 | 2, on Node with 18 packages installed |
 | Cold debug build | 86 s | none |
 | One-line edit, debug | 2.6 s | none |
