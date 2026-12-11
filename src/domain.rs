@@ -146,6 +146,7 @@ pub struct Settled {
 #[serde(rename_all = "lowercase")]
 pub enum Held {
     Now,
+    Asked,
     Money,
     Known,
     Internal,
@@ -187,6 +188,7 @@ pub struct Limits {
     pub clear: f64,
     pub backed: f64,
     pub needs_me: f64,
+    pub asked: f64,
     pub now: f64,
     pub money: f64,
     pub money_holds: f64,
@@ -203,7 +205,7 @@ impl Model {
 
     pub const fn limits(self) -> Limits {
         let (recruiting, clear) = match self {
-            Self::ClefFlash => (0.7, 0.87),
+            Self::ClefFlash => (0.65, 0.87),
             Self::Clef => (0.5, 0.65),
         };
         Limits {
@@ -212,6 +214,7 @@ impl Model {
             clear,
             backed: 0.35,
             needs_me: 0.3,
+            asked: 0.75,
             now: 0.3,
             money: 0.5,
             money_holds: 0.3,
@@ -290,6 +293,8 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         Some(label) if label.action.moves() => {
             if seen.now >= limits.now {
                 Some(Held::Now)
+            } else if seen.needs_me >= limits.asked {
+                Some(Held::Asked)
             } else if seen.money >= limits.money_holds {
                 Some(Held::Money)
             } else if facts.sender != Sender::Unknown {

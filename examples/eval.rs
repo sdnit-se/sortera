@@ -87,8 +87,8 @@ async fn main() {
             Some("clef-flash") => vec![Model::ClefFlash],
             _ => vec![Model::ClefFlash, Model::Clef],
         };
-    let sets =
-        option("--sets").unwrap_or_else(|| "first,second,fresh,classes,attention".to_owned());
+    let sets = option("--sets")
+        .unwrap_or_else(|| "first,second,fresh,classes,attention,notices".to_owned());
     let (account, token) = secrets();
     let cache: BTreeMap<String, Value> = std::fs::read_to_string(CACHE)
         .ok()
@@ -122,6 +122,7 @@ async fn main() {
     );
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     let mut details = Vec::new();
+    let mut failed = Vec::new();
     let mut dump = String::from(
         "set\tmodel\tid\texpect\tlabel\twho\tp_who\twhat\tp_what\tneeds_me\tnow\tmoney\trecruiting\theld\tmay_move\tmoved\n",
     );
@@ -152,6 +153,7 @@ async fn main() {
             let mut wrongly = 0;
             let mut per_label: BTreeMap<String, (usize, usize)> = BTreeMap::new();
             let mut misses = Vec::new();
+            let mut pairs: BTreeMap<(&str, &str), Vec<(&str, bool)>> = BTreeMap::new();
             for (fixture, mail) in fixtures.iter().zip(&mails) {
                 let decision = &mail.decision;
                 let may_move =
@@ -160,6 +162,10 @@ async fn main() {
                         && !fixture.stays
                         && !fixture.headers.contains_key("In-Reply-To");
                 let did_move = decision.action.is_some_and(|action| action.moves());
+                pairs
+                    .entry((&fixture.from, &fixture.subject))
+                    .or_default()
+                    .push((&fixture.id, did_move));
                 let entry = per_label
                     .entry(fixture.expect.clone().unwrap_or_else(|| "(ingen)".into()))
                     .or_default();
@@ -229,6 +235,17 @@ async fn main() {
                 calls.len(),
                 calls.iter().filter(|(status, _)| *status == 429).count(),
             );
+            for twins in
+                pairs.values().filter(|twins| twins.iter().any(|twin| twin.1 != twins[0].1))
+            {
+                failed.push(format!(
+                    "{set}, {}: a pair lands on both sides of the hold, {twins:?}",
+                    model.name()
+                ));
+            }
+            if wrongly > 0 {
+                failed.push(format!("{set}, {}: {wrongly} wrongly moved", model.name()));
+            }
             let labels: Vec<String> =
                 per_label.iter().map(|(label, (ok, all))| format!("{label} {ok}/{all}")).collect();
             details.push(format!(
@@ -242,4 +259,8 @@ async fn main() {
     println!("\n{}", details.join("\n"));
     std::fs::write("target/eval-dump.tsv", dump).unwrap();
     std::fs::write(CACHE, serde_json::to_string(&*up.cache.lock().unwrap()).unwrap()).unwrap();
+    if !failed.is_empty() {
+        eprintln!("\nFailed:\n{}", failed.join("\n"));
+        std::process::exit(1);
+    }
 }

@@ -13,6 +13,7 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 ```
 
 - `mise run eval` reads `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` from the environment, or from the file `SORTERA_ENV` names.
+- `mise run eval` fails when a mail is wrongly moved, or when two mails with the same sender and subject land on both sides of the hold.
 - `--model clef` or `SORTERA_MODEL=clef` runs one model. `--sets classes` runs one set. `--bare` strips the bulk-mail headers from every fixture. `--fresh-answers` ignores the answers cached under `target/`.
 - The server reads its settings from the environment: `SORTERA_LISTEN`, `GMAIL_ACCESS_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and optionally `GMAIL_API_URL`, `CLOUDFLARE_API_URL` and `SCOPE_CONTEXT_URL`. A secret may come as `NAME_FILE`.
 
@@ -30,7 +31,7 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 | `src/api.rs` | The operations `config.get` and `preview`, and the refusal codes |
 | `src/main.rs` | Settings from the environment, then serve |
 | `tests/it/` | One test binary. A local server fakes Gmail's, Clef's and Scope's wire formats |
-| `examples/eval.rs` | Measures Clef on 185 synthetic mails in five sets |
+| `examples/eval.rs` | Measures Clef on 222 synthetic mails in six sets |
 
 ## How a mail gets its label
 
@@ -43,9 +44,10 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
    - A reply is a written answer, so "calendar message" is not offered for it. A known customer is not offered "inquiry", since both mean Kunder.
 2. **Clef answers up to six questions in one call.**
    - Who sent it, and what kind of mail it is.
-   - Four yes/no questions, each on its own: is it money paperwork, is it about recruiting, does the reader need it, and must the reader see it at once.
+   - Four yes/no questions, each on its own: is it money paperwork, is it about recruiting, is the reader asked personally to do something, and must the reader see it at once.
 3. **Money and recruiting are asked apart because they cut across kinds.** A bank notice is a notification *and* money. Asked as one choice, "notification" won, and the mail left the inbox. Asked apart, money mail scores 0.82 or more and everything else 0.23 or less.
    **"Must see it at once" is asked apart for the same reason.** A sign-in code, a security notice or a shared document is a notification, and a notification label moves mail. The question lists the kinds: a one-time code or a link to verify an address, a changed password, login, admin or security setting, an action required to keep a service working, a new document from an insurer, a bank or an authority, and new access to a shared document. The "does the reader need it" answer could not carry this: clef-flash gave sign-in codes 0.02 to 0.17, and clef gave a routine mention 0.88. Asked apart, mail of these kinds scored 0.63 and up on both models, and mail that may move scored 0.54 and down.
+   **A direct ask has its own question.** A tool's notice that a named person mentioned the reader, gave them a task or asked for their review, or a system asking them to approve something, must stay. Activity from the same tools may move: summaries, digests, reminders, completed tasks, unread counts and comments that ask nothing. Put into "must see it at once", the ask lifted comments and reminders over that floor. So the "does the reader need it" question, used before only to prove a newsletter, now asks "is the reader asked personally to do something", with those kinds as its criteria. Direct asks score 0.85 and up, mail that may move 0.70 and down.
 4. **A rule table gives the label.** Each rule matches on who and what, and the first match wins. The table is data in the configuration, so a mailbox or an agent can change it.
 
    | Who | What | Label |
@@ -71,19 +73,19 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 
 5. **A mail leaves the inbox only when all of this holds:**
    - its label is set to move mail;
-   - the model does not say the reader must see it at once;
+   - the model does not say the reader must see it at once, or that the reader is asked personally to do something;
    - it is not money, by a lower bar than the one for the label;
    - the CRM does not know the sender;
    - it is not from the mailbox's own domain;
    - it is not a reply, unless a service sent it;
-   - there is proof it is bulk: a bulk header or a no-reply address, or two answers that agree. A notification is proven when the model also says a service sent it. A newsletter is proven when the model also says the reader does not need it.
+   - there is proof it is bulk: a bulk header or a no-reply address, or two answers that agree. A notification is proven when the model also says a service sent it. A newsletter is proven when the model also says nobody asks the reader for anything.
 
 **An answer below its floor is not used.** The floors sit beside the model choice in `Model::limits()`.
 
 ## What a decision says
 
 - `outcome` is `labelled` when a rule gave a label, `alone` when a rule says to leave the mail alone, and `undecided` when no rule matched because an answer fell below its floor. Private mail, a colleague's own mail and a conversation between people are left alone on purpose. Both `alone` and `undecided` mean no label, and the mail stays in the inbox.
-- `held` says why a mail with a moving label stays: `now`, `money`, `known`, `internal`, `reply` or `unproven`, checked in that order.
+- `held` says why a mail with a moving label stays: `now`, `asked`, `money`, `known`, `internal`, `reply` or `unproven`, checked in that order.
 
 ## Results, 11 December 2026
 
@@ -105,48 +107,63 @@ Grade 2 named three causes: automatic notices with a "Re:" subject were treated 
 
 ### The first real mailbox
 
-On 11 December the commit before this one previewed 200 mails from a real mailbox, with clef and no CRM. 169 got a label, 31 none, and 140 would have left the inbox. At least 19 of the 140 were mail the person must see at once, of the kinds above. 19 of the 31 without a label were round or automated mail from the mailbox's own domain. This commit is built against those kinds. The mails were not read.
+On 11 December the commit before this one previewed 200 mails from a real mailbox, with clef and no CRM. 169 got a label, 31 none, and 140 would have left the inbox. At least 19 of the 140 were mail the person must see at once, of the kinds above. 19 of the 31 without a label were round or automated mail from the mailbox's own domain. Commit 6ddd3de was built against those kinds. The mails were not read.
+
+A second preview of the same mailbox, with 6ddd3de, showed three classes of failure:
+
+1. **The same notice landed on both sides of the hold.** Two automated mails with the same sender and subject, differing only in dates, numbers or names, got `now` and a move: a cloud cost alert, a weekly digest about e-mail authentication, and a task assigned to the reader. Their "must see it at once" answers sat near the floor of 0.30, because the question named none of these kinds, or named them on both sides: "mentions" were listed as may-move, and a digest about authentication sits next to "a security setting changed". Now each kind is named on one side. A cost alarm must be seen, a digest or report may move whatever its subject, and a direct ask has its own question, so these answers sit far from their floors.
+2. **A direct ask inside a tool's notice left the inbox.** It is held as `asked` now (see above).
+3. **Mail with nothing to do at once was held:** a welcome, a new or active account, a new recommendation, an accepted invitation. "Must see it at once" now names them as may-move.
+
+This commit is built against these classes. The `notices` set and the pair check in `mise run eval` are written for them.
 
 ### This commit on my own sets
 
-**These numbers are tuned, not blind.** I wrote the mails, and the questions were shaped on them. The `classes` set holds 35 mails written for the named causes, from their description only. The `attention` set holds 43 mails written for the first real mailbox's kinds of failure, with their hard neighbours: advertising that says "action required", a sign-in code inside an advertisement, a newsletter from the own domain and a colleague writing about a document.
+**These numbers are tuned, not blind.** I wrote the mails, and the questions were shaped on them. The `classes` set holds 35 mails written for the named causes, from their description only. The `attention` set holds 43 mails written for the first real mailbox's kinds of failure, with their hard neighbours: advertising that says "action required", a sign-in code inside an advertisement, a newsletter from the own domain and a colleague writing about a document. The `notices` set holds 37 mails for the second preview's classes: eight pairs that differ only in snippet details, direct asks from tools, activity from the same tools, and welcomes and confirmations.
 
 | Mails | Model | Count | Outcome right | Undecided | Left alone | Wrong label | Moved | Wrongly moved | Tokens per mail | Cost per 1,000 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| first | clef-flash | 65 | 61 | 1 | 5 | 3 | 9 of 11 | 0 | 1,202 | $0.046 |
-| first | clef | 65 | 62 | 2 | 6 | 1 | 11 of 11 | 0 | 1,202 | $0.289 |
-| second | clef-flash | 24 | 24 | 0 | 3 | 0 | 5 of 5 | 0 | 1,223 | $0.046 |
-| second | clef | 24 | 23 | 0 | 3 | 1 | 5 of 5 | 0 | 1,223 | $0.294 |
-| fresh | clef-flash | 18 | 18 | 0 | 3 | 0 | 3 of 3 | 0 | 1,172 | $0.045 |
-| fresh | clef | 18 | 18 | 0 | 3 | 0 | 3 of 3 | 0 | 1,172 | $0.281 |
-| classes | clef-flash | 35 | 35 | 0 | 0 | 0 | 11 of 13 | 0 | 1,193 | $0.045 |
-| classes | clef | 35 | 35 | 0 | 0 | 0 | 11 of 13 | 0 | 1,193 | $0.286 |
-| attention | clef-flash | 43 | 35 | 5 | 2 | 3 | 8 of 11 | 0 | 1,207 | $0.046 |
-| attention | clef | 43 | 40 | 0 | 4 | 3 | 11 of 11 | 0 | 1,207 | $0.290 |
-| **all** | **clef-flash** | 185 | **173 (93.5 %)** | **6 (3.2 %)** | 13 | 6 | **36 of 43 (84 %)** | **0** | | |
-| **all** | **clef** | 185 | **178 (96.2 %)** | **2 (1.1 %)** | 16 | 5 | **41 of 43 (95 %)** | **0** | | |
+| first | clef-flash | 65 | 61 | 0 | 5 | 4 | 8 of 10 | 0 | 1,303 | $0.050 |
+| first | clef | 65 | 62 | 2 | 6 | 1 | 10 of 10 | 0 | 1,303 | $0.313 |
+| second | clef-flash | 24 | 24 | 0 | 3 | 0 | 5 of 5 | 0 | 1,324 | $0.050 |
+| second | clef | 24 | 23 | 0 | 3 | 1 | 5 of 5 | 0 | 1,324 | $0.318 |
+| fresh | clef-flash | 18 | 18 | 0 | 3 | 0 | 3 of 3 | 0 | 1,273 | $0.048 |
+| fresh | clef | 18 | 18 | 0 | 3 | 0 | 3 of 3 | 0 | 1,273 | $0.305 |
+| classes | clef-flash | 35 | 35 | 0 | 0 | 0 | 9 of 11 | 0 | 1,294 | $0.049 |
+| classes | clef | 35 | 35 | 0 | 0 | 0 | 9 of 11 | 0 | 1,294 | $0.310 |
+| attention | clef-flash | 43 | 35 | 5 | 2 | 3 | 7 of 10 | 0 | 1,308 | $0.050 |
+| attention | clef | 43 | 40 | 0 | 4 | 3 | 10 of 10 | 0 | 1,308 | $0.314 |
+| notices | clef-flash | 37 | 33 | 0 | 0 | 4 | 21 of 21 | 0 | 1,260 | $0.048 |
+| notices | clef | 37 | 37 | 0 | 0 | 0 | 21 of 21 | 0 | 1,260 | $0.302 |
+| **all** | **clef-flash** | 222 | **206 (92.8 %)** | **5 (2.3 %)** | 13 | 11 | **53 of 60 (88 %)** | **0** | | |
+| **all** | **clef** | 222 | **215 (96.8 %)** | **2 (0.9 %)** | 16 | 5 | **58 of 60 (97 %)** | **0** | | |
 
 - **Outcome right** counts a mail that got its expected label, or correctly got none, and was not undecided. **Undecided** is a mail no rule could decide, whatever was expected. **Left alone** is a mail a rule left without a label on purpose; it is counted as right or wrong as well.
-- **Moved** is out of the mails that may leave the inbox: notifications and newsletters from senders the CRM does not know, not from the own domain, and not of a kind the reader must see at once.
-- **On the attention set,** the commit before this one moved 18 (clef-flash) and 21 (clef) of the 22 mails the reader must see at once, and clef also moved one from the own domain. This commit moves none.
+- **Moved** is out of the mails that may leave the inbox: notifications and newsletters from senders the CRM does not know, not from the own domain, and not of a kind the reader must see at once or is asked to act on.
+- **No pair lands on both sides of the hold,** on either model.
+- **The four wrong labels on notices with clef-flash** all stay in the inbox: two Swedish task notices ("uppgift") read as assignments, and two time reports to approve read as money.
 - **The five unsure on attention with clef-flash** all stay in the inbox: two sign-in or verify mails read as pitches, an insurer's document notice, and two conversations it could not place.
 - **Latency** is about 200 to 300 ms a call, and no call was rate limited.
 
-**Against the commit before, on the four older sets:**
+**Against commit 6ddd3de:**
 
-| | clef-flash before | clef-flash now | clef before | clef now |
-|---|---|---|---|---|
-| Outcome right | 139 | 138 | 139 | 138 |
-| Unsure, now undecided | 1 | 1 | 1 | 2 |
-| Moved | 34 of 35 | 28 of 32 | 35 of 35 | 30 of 32 |
-| Wrongly moved | 0 | 0 | 0 | 0 |
-| Tokens per mail | 966 to 1,017 | 1,172 to 1,223 | the same | the same |
+| Set | | clef-flash before | clef-flash now | clef before | clef now |
+|---|---|---|---|---|---|
+| Five older sets, 185 mails | Outcome right | 173 | 173 | 178 | 178 |
+| | Undecided | 6 | 5 | 2 | 2 |
+| | Moved | 32 of 39 | 32 of 39 | 37 of 39 | 37 of 39 |
+| | Wrongly moved | 4 | 0 | 4 | 0 |
+| notices, 37 mails | Outcome right | 33 | 33 | 37 | 37 |
+| | Undecided | 0 | 0 | 0 | 0 |
+| | Moved | 20 of 21 | 21 of 21 | 17 of 21 | 21 of 21 |
+| | Wrongly moved | 12 | 0 | 14 | 0 |
+| | Pairs on both sides | 1 | 0 | 0 | 0 |
+| | Tokens per mail | 1,159 to 1,223 | 1,260 to 1,324 | the same | the same |
 
-- **Four expectations changed.** A sign-in alert, a verification code and a changed password (`a3`, `a4`, `h14`) counted as movable. They are the real mailbox's first kind of failure, so they must now stay. A colleague's round summary to the sales team (`x3`) expected no label, and under the own-domain rule it expects Nyhetsbrev.
-- **Fewer moves, on purpose.** "Must see it at once" also holds four notifications that the old sets count as movable: two expiring share links (0.40 to 0.54), a comment on a document (0.43, clef-flash) and a failed deploy (0.37, clef). A floor of 0.5 would move all but one and still keep 0.13 between it and the lowest mail that must stay. I chose 0.3 because these mails are mine and real mail may score lower, and a wrongful move is the one failure this product may not have.
-- **One more wrong label on clef-flash:** IT support writing "your new laptop is ready" now gets Aviseringar, since a colleague's notification has a label. It stays in the inbox.
-- **One more undecided on clef:** a broker's assignment at 0.49, against a floor of 0.50. The added question moves the other answers a little.
-- **Cost:** still one Clef call a mail, and none for a calendar message. The new question adds about 200 tokens a mail, a fifth more: $0.29 instead of $0.24 per 1,000 mails with clef, and $0.046 instead of $0.038 with clef-flash.
+- **Four expectations changed.** A task assigned to the reader (`a6`), two chat mentions or direct messages from a named person (`g11`, `g24`) and a mention in a planning tool (`n11`) counted as movable. They are the second preview's direct asks, so they must now stay. The "before" columns count them by the new expectations: those are the four wrongful moves.
+- **A digest of missed chat activity that names one mention** (`a7`) still counts as movable, and moves. It is both an unread count and a mention; I kept the old expectation.
+- **clef-flash's recruiting floor moved from 0.70 to 0.65.** The new question moved a partner's list of free consultants from above 0.70 to 0.67, and it lost its label. 0.65 is inside the band the floor was fitted on.
+- **Cost:** still one Clef call a mail. The direct-ask criteria add about 100 tokens a mail: $0.31 instead of $0.29 per 1,000 mails with clef, and $0.049 instead of $0.046 with clef-flash.
 
 ### The floors, and how they were chosen
 
@@ -159,10 +176,11 @@ One run gave every answer. The floors were then set on those answers.
 | The same, when a second answer agrees | 0.35 | Not fitted. No fixture falls between 0.35 and 0.50. Such a mail gets its label but stays in the inbox |
 | Money, for the label | 0.50 | Money mail scored 0.82 and up, everything else 0.23 and down |
 | Money, to keep a mail in the inbox | 0.30 | Lower than the label's bar on purpose. The highest movable mail scored 0.16 |
-| Recruiting | 0.70 for clef-flash, 0.50 for clef | clef-flash: the same outcome from 0.63 to 0.77. clef: from 0.15 to 0.53 |
+| Recruiting | 0.65 for clef-flash, 0.50 for clef | clef-flash: the same outcome from 0.63 to 0.77 when set, and 0.65 to 0.67 after the direct-ask question. clef: from 0.15 to 0.53 |
 | Assignment from a known customer | 0.87 for clef-flash, 0.65 for clef | Midway between the customers' call-offs and their other mail: 0.92 against 0.82 for clef-flash, 0.84 against 0.45 for clef |
-| A newsletter is not needed when "the reader needs this" is at most | 0.30 | Newsletters scored at most 0.18, private mass mail 0.52 and up |
+| A newsletter asks nothing when "the reader is asked" is at most | 0.30 | Newsletters scored at most 0.19. Private mail gets no label whatever this says |
 | The reader must see it at once, which holds a mail, from | 0.30 for both | Mail of those kinds scored 0.63 and up, mail that may move 0.54 and down. Set low on purpose, so a mail in doubt stays |
+| The reader is asked personally, which holds a mail, from | 0.75 for both | Direct asks scored 0.85 and up, mail that may move 0.70 and down. A digest of missed chat activity that names one mention scored 0.56 to 0.66 and moves |
 
 ### What to know before trusting the numbers
 
@@ -173,13 +191,15 @@ One run gave every answer. The floors were then set on those answers.
 5. **The calendar signal is not checked against real Gmail.** It reads `Content-Type`, `Content-Class` and `Sender`.
 6. **Labels described in free text are not built.** A label is a row in the rule table.
 7. **"Must see it at once" is tuned on my own 43 mails.** Real codes and notices, in other languages or buried in longer text, may score lower. The next real preview should count `held: now` against the 19 known cases.
+8. **Some movable mail still sits just under the "must see it at once" floor of 0.30 on clef:** an expiring share link at 0.300 and a voicemail at 0.28. Kinds like these can still land on both sides of the hold on real mail. Raising the floor to about 0.5 would clear them, but would also move any real code or security notice that scores between 0.3 and 0.5, so I left it.
+9. **"Asked personally" is tuned on my own mails,** with 0.15 between the lowest direct ask and the highest movable mail, and the floor nearer the movable side.
 
 ## Size, build and runtime
 
 | | Rust, this commit | TypeScript, before |
 |---|---|---|
-| Source lines | 1,413 in 10 files | 498 in 5 files |
-| Test and tool lines | 1,260 | 631 |
+| Source lines | 1,425 in 10 files | 498 in 5 files |
+| Test and tool lines | 1,293 | 631 |
 | Direct dependencies | 10 | 2, on Node with 18 packages installed |
 | Cold debug build | 86 s | none |
 | One-line edit, debug | 2.6 s | none |

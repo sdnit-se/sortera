@@ -20,7 +20,7 @@ fn find<'a>(mails: &'a [Previewed], id: &str) -> &'a Previewed {
 
 #[tokio::test]
 async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail() {
-    let all = ["first", "second", "fresh", "classes", "attention"]
+    let all = ["first", "second", "fresh", "classes", "attention", "notices"]
         .into_iter()
         .flat_map(fixtures)
         .collect();

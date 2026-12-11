@@ -242,6 +242,18 @@ fn mail_the_reader_must_see_now_stays_whatever_its_label() {
 }
 
 #[test]
+fn a_notice_that_asks_the_reader_personally_stays_and_one_about_activity_moves() {
+    let automatic = Signals { automated: true, ..BULK };
+    let notice = saw(Who::Service, What::Notification);
+    let asked = Seen { needs_me: 0.75, ..notice };
+    let stays = (Some(Action::Label), Some(Held::Asked));
+    assert_eq!(outcome(automatic, &stranger(), asked, false), stays);
+    let activity = Seen { needs_me: 0.74, ..notice };
+    let moves = (Some(Action::SkipInbox), None);
+    assert_eq!(outcome(automatic, &stranger(), activity, false), moves);
+}
+
+#[test]
 fn mail_from_the_own_domain_gets_a_label_but_never_leaves_the_inbox_by_itself() {
     for signals in [
         Signals { from_own_domain: true, ..BULK },
