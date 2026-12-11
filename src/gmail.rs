@@ -135,7 +135,6 @@ fn to_mail(message: Message, me: &str) -> Mail {
             || addresses(header("sender")).contains(&"calendar-notification@google.com".to_owned()),
         from_own_domain: own_domain,
     };
-    let bulk = signals.list || signals.automated || signals.no_reply;
     Mail {
         from_name: from.split('<').next().unwrap_or_default().replace('"', "").trim().to_owned(),
         to_me: if to.contains(&me) {
@@ -148,7 +147,7 @@ fn to_mail(message: Message, me: &str) -> Mail {
         recipients: to.len() + cc.len(),
         subject: header("subject").to_owned(),
         date: header("date").to_owned(),
-        is_reply: !bulk
+        is_reply: !signals.bulk()
             && (!header("in-reply-to").is_empty()
                 || ["re:", "sv:"].iter().any(|prefix| lower("subject").starts_with(prefix))),
         signals,
@@ -193,6 +192,12 @@ impl Gmail {
         let query = [("maxResults", &*limit.to_string()), ("q", "-in:sent -in:draft -in:chats")];
         let list: List = self.read("list", "/messages", &query).await?;
         Ok(list.messages.into_iter().map(|message| message.id).collect())
+    }
+
+    pub async fn wrote_to(&self, address: &str) -> Result<bool, GmailError> {
+        let query = [("maxResults", "1"), ("q", &*format!("in:sent to:{address}"))];
+        let list: List = self.read("sent", "/messages", &query).await?;
+        Ok(!list.messages.is_empty())
     }
 
     pub async fn mail(&self, id: &str, me: &str) -> Result<Mail, GmailError> {

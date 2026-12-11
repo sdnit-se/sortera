@@ -30,7 +30,12 @@ async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail
     let expected: Vec<_> = fake.fixtures.iter().map(|fixture| fixture.expect.clone()).collect();
     assert_eq!(labels, expected);
     let calls = fake.calls.lock().unwrap();
-    assert_eq!(calls.len(), 2 + fake.fixtures.len());
+    let sent = calls
+        .iter()
+        .filter(|call| call.search.as_deref().is_some_and(|q| q.starts_with("in:sent to:")))
+        .count();
+    assert!(sent > 0);
+    assert_eq!(calls.len(), 2 + fake.fixtures.len() + sent);
     assert!(calls.iter().all(|call| call.method == "GET"));
     assert!(calls.iter().all(|call| matches!(call.format.as_deref(), None | Some("metadata"))));
 }
@@ -240,4 +245,16 @@ async fn a_known_customer_is_not_offered_inquiry_since_both_mean_kunder() {
             .contains(&"inquiry".to_owned())
     );
     assert!(offered("Behöver förstärka med två testare").contains(&"inquiry".to_owned()));
+}
+
+#[tokio::test]
+async fn mail_from_an_address_the_reader_wrote_to_never_leaves_the_inbox() {
+    let fake = Fake::new(fixtures("people"));
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    for (fixture, mail) in fake.fixtures.iter().zip(&mails).filter(|(it, _)| it.written) {
+        assert_eq!(mail.decision.label, fixture.expect, "{}", fixture.id);
+        assert_eq!(mail.decision.held, Some(Held::Known), "{}", fixture.id);
+    }
+    let stranger = mails.iter().find(|mail| mail.decision.message_id == "s03").unwrap();
+    assert_eq!(stranger.decision.action, Some(Action::SkipInbox));
 }

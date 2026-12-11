@@ -80,6 +80,7 @@ pub enum Sender {
     Candidate,
     Partner,
     Colleague,
+    Correspondent,
     #[default]
     Unknown,
 }
@@ -241,6 +242,12 @@ impl Settled {
     }
 }
 
+impl Signals {
+    pub const fn bulk(self) -> bool {
+        self.list || self.automated || self.no_reply
+    }
+}
+
 impl Action {
     pub const fn moves(self) -> bool {
         matches!(self, Self::SkipInbox | Self::SkipInboxRead)
@@ -252,7 +259,7 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
         Sender::Customer | Sender::Prospect => Some(Who::Customer),
         Sender::Candidate => Some(Who::Candidate),
         Sender::Colleague => Some(Who::Colleague),
-        Sender::Partner => None,
+        Sender::Partner | Sender::Correspondent => None,
         Sender::Unknown if mail.signals.automated || mail.signals.no_reply => Some(Who::Service),
         Sender::Unknown => mail.signals.from_own_domain.then_some(Who::Colleague),
     };
@@ -262,7 +269,7 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
 pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decision {
     let limits = config.model.limits();
     let who = (seen.p_who >= limits.who).then_some(seen.who);
-    let bulk = mail.signals.list || mail.signals.automated || mail.signals.no_reply;
+    let bulk = mail.signals.bulk();
     let backed = match seen.what {
         What::Notification => seen.who == Who::Service,
         What::Newsletter => seen.many >= limits.many,

@@ -31,6 +31,8 @@ pub struct Fixture {
     pub crm: Option<Facts>,
     #[serde(default)]
     pub stays: bool,
+    #[serde(default)]
+    pub written: bool,
 }
 
 pub fn own(fixture: &Fixture) -> bool {
@@ -45,6 +47,7 @@ pub fn fixtures(set: &str) -> Vec<Fixture> {
 pub struct Call {
     pub method: String,
     pub format: Option<String>,
+    pub search: Option<String>,
 }
 
 pub type Script = Arc<dyn Fn(&Value) -> (u16, Value) + Send + Sync>;
@@ -217,6 +220,9 @@ async fn gmail(
     fake.calls.lock().unwrap().push(Call {
         method: method.to_string(),
         format: values("format").first().map(|format| (*format).to_owned()),
+        search: values("q")
+            .first()
+            .map(|q| q.replace('+', " ").replace("%3A", ":").replace("%40", "@")),
     });
     if method != Method::GET {
         return (StatusCode::METHOD_NOT_ALLOWED, Json(json!({})));
@@ -224,6 +230,15 @@ async fn gmail(
     let found = |id: &str| fake.fixtures.iter().find(|fixture| fixture.id == id);
     match rest.as_str() {
         "profile" => (StatusCode::OK, Json(json!({ "emailAddress": ME }))),
+        "messages" if values("q").first().is_some_and(|q| q.starts_with("in%3Asent")) => {
+            let wanted =
+                format!("<{}>", values("q")[0].rsplit("to%3A").next().unwrap().replace("%40", "@"));
+            let written = fake.fixtures.iter().any(|it| it.written && it.from.contains(&wanted));
+            (
+                StatusCode::OK,
+                Json(if written { json!({ "messages": [{ "id": "sent" }] }) } else { json!({}) }),
+            )
+        }
         "messages" => {
             let limit = values("maxResults").first().and_then(|limit| limit.parse().ok());
             let listed: Vec<Value> = fake

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::clef::{Clef, ClefError};
-use crate::domain::{Config, Decision, Facts, Mail, decide, settle};
+use crate::domain::{Action, Config, Decision, Facts, Mail, Sender, decide, settle};
 use crate::gmail::{Gmail, GmailError};
 
 pub struct Crm {
@@ -73,7 +73,7 @@ pub async fn preview(
     let known = &crm.facts(&senders).await?;
     stream::iter(mails)
         .map(|mail| async move {
-            let facts = known.get(&mail.from_address).cloned().unwrap_or_default();
+            let mut facts = known.get(&mail.from_address).cloned().unwrap_or_default();
             let settled = settle(&mail, &facts);
             let (seen, tokens) = match settled.decided() {
                 Some(seen) => (seen, 0),
@@ -81,12 +81,15 @@ pub async fn preview(
                     clef.ask(config.model, &mail, &facts, settled).await.map_err(Failure::Clef)?
                 }
             };
-            Ok(Previewed {
-                decision: decide(config, &mail, &facts, seen),
-                from: mail.from_address,
-                subject: mail.subject,
-                tokens,
-            })
+            let mut decision = decide(config, &mail, &facts, seen);
+            if decision.action.is_some_and(Action::moves)
+                && !mail.signals.bulk()
+                && gmail.wrote_to(&mail.from_address).await.map_err(Failure::Gmail)?
+            {
+                facts.sender = Sender::Correspondent;
+                decision = decide(config, &mail, &facts, seen);
+            }
+            Ok(Previewed { decision, from: mail.from_address, subject: mail.subject, tokens })
         })
         .buffered(AT_ONCE)
         .try_collect()

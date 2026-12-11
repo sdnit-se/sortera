@@ -131,6 +131,7 @@ async fn main() {
             let fixtures = fake::fixtures(set);
             let mut served = fake::Fake::new(fixtures.clone());
             served.bare = args.iter().any(|arg| arg == "--bare");
+            let gmail_calls = served.calls.clone();
             let url = served.serve().await;
             let mut mailbox = fake::mailbox(&url);
             mailbox.clef = Clef {
@@ -160,6 +161,7 @@ async fn main() {
                     fixture.expect.as_deref().is_some_and(|label| movable.contains(&label))
                         && fixture.crm.is_none()
                         && !fixture.stays
+                        && !fixture.written
                         && !fixture.headers.contains_key("In-Reply-To");
                 let did_move = decision.action.is_some_and(|action| action.moves());
                 pairs
@@ -250,8 +252,14 @@ async fn main() {
             }
             let labels: Vec<String> =
                 per_label.iter().map(|(label, (ok, all))| format!("{label} {ok}/{all}")).collect();
+            let sent = gmail_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.search.as_deref().is_some_and(|q| q.starts_with("in:sent")))
+                .count();
             details.push(format!(
-                "{set}, {}: {}\n{}",
+                "{set}, {}: {}, sent checks {sent}\n{}",
                 model.name(),
                 labels.join(", "),
                 misses.join("\n")
