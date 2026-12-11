@@ -70,7 +70,7 @@ pub fn operations(mailbox: Mailbox) -> Operations<Mailbox> {
             ),
             operation(
                 "preview",
-                "Decide the latest received mails with the saved configuration, or with `config` to try a change. Nothing in Gmail changes. `label` null means no rule gave a label, and `held` says why a mail that would leave the inbox stays.",
+                "Decide the latest received mails with the saved configuration, or with `config` to try a change. Nothing in Gmail changes. `outcome` says whether a mail got a label, was left alone on purpose, or could not be decided. `held` says why a mail that would leave the inbox stays.",
                 Effect::Read,
                 |mailbox: Arc<Mailbox>, input: PreviewInput| async move {
                     let limit = input.limit.unwrap_or(50);

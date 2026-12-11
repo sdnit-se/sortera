@@ -68,7 +68,7 @@ pub struct Config {
     #[serde(default)]
     pub model: Model,
     pub labels: Vec<Label>,
-    #[serde(default = "default_rules")]
+    #[serde(default = "crate::defaults::rules")]
     pub rules: Vec<Rule>,
 }
 
@@ -131,6 +131,7 @@ pub struct Seen {
     pub what: What,
     pub p_what: f64,
     pub needs_me: f64,
+    pub now: f64,
     pub money: f64,
     pub recruiting: f64,
 }
@@ -144,10 +145,20 @@ pub struct Settled {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Held {
+    Now,
     Money,
     Known,
+    Internal,
     Reply,
     Unproven,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Labelled,
+    Alone,
+    Undecided,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -160,8 +171,10 @@ pub struct Decision {
     pub what: What,
     pub p_what: f64,
     pub needs_me: f64,
+    pub now: f64,
     pub money: f64,
     pub recruiting: f64,
+    pub outcome: Outcome,
     pub label: Option<String>,
     pub action: Option<Action>,
     pub held: Option<Held>,
@@ -174,6 +187,7 @@ pub struct Limits {
     pub clear: f64,
     pub backed: f64,
     pub needs_me: f64,
+    pub now: f64,
     pub money: f64,
     pub money_holds: f64,
     pub recruiting: f64,
@@ -198,6 +212,7 @@ impl Model {
             clear,
             backed: 0.35,
             needs_me: 0.3,
+            now: 0.3,
             money: 0.5,
             money_holds: 0.3,
             recruiting,
@@ -213,6 +228,7 @@ impl Settled {
             what: What::Meeting,
             p_what: 1.0,
             needs_me: 1.0,
+            now: 0.0,
             money: 0.0,
             recruiting: 0.0,
         })
@@ -258,21 +274,28 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         };
         (seen.p_what >= floor).then_some(seen.what)
     };
-    let label = config
-        .rules
-        .iter()
-        .find(|rule| {
-            rule.who.is_none_or(|wanted| Some(wanted) == who)
-                && rule.what.is_none_or(|wanted| Some(wanted) == what)
-        })
+    let rule = config.rules.iter().find(|rule| {
+        rule.who.is_none_or(|wanted| Some(wanted) == who)
+            && rule.what.is_none_or(|wanted| Some(wanted) == what)
+    });
+    let label = rule
         .and_then(|rule| rule.label.as_deref())
         .and_then(|key| config.labels.iter().find(|label| label.on && label.key == key));
+    let outcome = match (rule, label) {
+        (_, Some(_)) => Outcome::Labelled,
+        (Some(_), None) => Outcome::Alone,
+        (None, None) => Outcome::Undecided,
+    };
     let held = match label {
         Some(label) if label.action.moves() => {
-            if seen.money >= limits.money_holds {
+            if seen.now >= limits.now {
+                Some(Held::Now)
+            } else if seen.money >= limits.money_holds {
                 Some(Held::Money)
             } else if facts.sender != Sender::Unknown {
                 Some(Held::Known)
+            } else if mail.signals.from_own_domain {
+                Some(Held::Internal)
             } else if mail.is_reply && who != Some(Who::Service) {
                 Some(Held::Reply)
             } else if seen.p_what < limits.what || !(bulk || backed) {
@@ -291,97 +314,12 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         what: seen.what,
         p_what: seen.p_what,
         needs_me: seen.needs_me,
+        now: seen.now,
         money: seen.money,
         recruiting: seen.recruiting,
+        outcome,
         label: label.map(|label| label.key.clone()),
         action: label.map(|label| if held.is_some() { Action::Label } else { label.action }),
         held,
-    }
-}
-
-pub fn default_rules() -> Vec<Rule> {
-    let rule = |who, what, label: Option<&str>| Rule { who, what, label: label.map(str::to_owned) };
-    vec![
-        rule(Some(Who::Private), None, None),
-        rule(None, Some(What::Invoice), Some("ekonomi")),
-        rule(None, Some(What::Meeting), Some("moten")),
-        rule(Some(Who::Colleague), Some(What::Profile), Some("kandidater")),
-        rule(Some(Who::Colleague), None, None),
-        rule(None, Some(What::Newsletter), Some("nyhetsbrev")),
-        rule(None, Some(What::Notification), Some("aviseringar")),
-        rule(Some(Who::Customer), Some(What::Assignment), Some("uppdrag")),
-        rule(Some(Who::Customer), None, Some("kunder")),
-        rule(Some(Who::Candidate), None, Some("kandidater")),
-        rule(None, Some(What::Profile), Some("kandidater")),
-        rule(Some(Who::Broker), None, Some("uppdrag")),
-        rule(None, Some(What::Assignment), Some("uppdrag")),
-        rule(None, Some(What::Inquiry), Some("kunder")),
-        rule(None, Some(What::Pitch), Some("saljmail")),
-    ]
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        let label = |key: &str, name: &str, action, description: &str| Label {
-            key: key.to_owned(),
-            name: name.to_owned(),
-            description: description.to_owned(),
-            action,
-            on: true,
-        };
-        Self {
-            model: Model::default(),
-            labels: vec![
-                label(
-                    "kunder",
-                    "Kunder",
-                    Action::Label,
-                    "Mail som en människa hos en kund eller möjlig kund har skrivit till mig, oavsett vad det handlar om.",
-                ),
-                label(
-                    "uppdrag",
-                    "Uppdrag",
-                    Action::Label,
-                    "Förfrågningar om konsultuppdrag från konsultmäklare, portaler och upphandlingar, och besked om dem.",
-                ),
-                label(
-                    "kandidater",
-                    "Kandidater",
-                    Action::Label,
-                    "Mail från eller om personer som söker jobb hos oss eller erbjuds som konsulter.",
-                ),
-                label(
-                    "moten",
-                    "Möten",
-                    Action::Label,
-                    "Automatiska utskick från en kalender: inbjudningar, svar, ändringar och inställda möten.",
-                ),
-                label(
-                    "ekonomi",
-                    "Ekonomi",
-                    Action::Label,
-                    "Fakturor, kvitton, betalningspåminnelser, utlägg, lön, moms och skatt, och besked från banken.",
-                ),
-                label(
-                    "aviseringar",
-                    "Aviseringar",
-                    Action::SkipInbox,
-                    "Automatiska meddelanden från tjänster och verktyg som ingen människa har skrivit.",
-                ),
-                label(
-                    "nyhetsbrev",
-                    "Nyhetsbrev",
-                    Action::SkipInbox,
-                    "Nyhetsbrev, reklam, erbjudanden och inbjudningar till event som skickas till många.",
-                ),
-                label(
-                    "saljmail",
-                    "Säljmail",
-                    Action::Label,
-                    "Någon jag inte känner vill sälja något till mig eller boka ett möte.",
-                ),
-            ],
-            rules: default_rules(),
-        }
     }
 }

@@ -85,6 +85,7 @@ struct Answers {
     who: Option<Choice<Who>>,
     what: Option<Choice<What>>,
     needs_me: Noul,
+    now: Noul,
     money: Noul,
     recruiting: Noul,
 }
@@ -152,6 +153,17 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
     questions.insert(
         "needs_me".into(),
         json!({ "type": "noul", "instructions": "Does the recipient need to read or act on this mail?" }),
+    );
+    questions.insert(
+        "now".into(),
+        json!({
+            "type": "noul",
+            "instructions": "Must the recipient see this mail at once, before it is filed away?",
+            "criteria": {
+                "true": "It carries a one-time code or a link to sign in or verify an address; it warns that a password, a login, an admin or a security setting changed on an account; it says an action is required to keep a service, domain or account working; it says a new document or message waits from an insurer, a bank or an authority; or it gives the recipient new access to edit or comment on a shared document or folder. It counts also inside an advertisement.",
+                "false": "Anything else, also offers and newsletters with urgent words or a deadline, product news, summaries, comments and mentions, deliveries, reports, closed support tickets, and a link or access that will expire.",
+            },
+        }),
     );
     questions.insert(
         "recruiting".into(),
@@ -226,6 +238,7 @@ impl Clef {
                 what,
                 p_what,
                 needs_me: answers.needs_me.noul,
+                now: answers.now.noul,
                 money: answers.money.noul,
                 recruiting: answers.recruiting.noul,
             },

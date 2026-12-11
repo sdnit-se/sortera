@@ -3,7 +3,7 @@ use sortera::clef::ClefError;
 use sortera::domain::{Action, Config, Held, Model};
 use sortera::work::{Failure, Previewed, preview};
 
-use crate::fake::{Fake, answers, fixtures, mailbox};
+use crate::fake::{Fake, answers, fixtures, mailbox, own};
 
 async fn run(fake: &Fake, config: &Config) -> Result<Vec<Previewed>, Failure> {
     let url = fake.clone().serve().await;
@@ -20,7 +20,10 @@ fn find<'a>(mails: &'a [Previewed], id: &str) -> &'a Previewed {
 
 #[tokio::test]
 async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail() {
-    let all = ["first", "second", "fresh", "classes"].into_iter().flat_map(fixtures).collect();
+    let all = ["first", "second", "fresh", "classes", "attention"]
+        .into_iter()
+        .flat_map(fixtures)
+        .collect();
     let fake = Fake::new(all);
     let mails = run(&fake, &Config::default()).await.unwrap();
     let labels: Vec<_> = mails.iter().map(|mail| mail.decision.label.clone()).collect();
@@ -41,6 +44,23 @@ async fn a_newsletter_leaves_the_inbox_but_never_one_from_a_customer() {
     assert_eq!(from_customer.action, Some(Action::Label));
     assert_eq!(from_customer.held, Some(Held::Known));
     assert_eq!(find(&mails, "a8").decision.held, Some(Held::Known));
+}
+
+#[tokio::test]
+async fn mail_the_reader_must_see_now_or_from_the_own_domain_never_leaves_the_inbox() {
+    let fake = Fake::new(fixtures("attention"));
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    for (fixture, mail) in fake.fixtures.iter().zip(&mails) {
+        let decision = &mail.decision;
+        let moved = decision.action.is_some_and(Action::moves);
+        assert_eq!(moved, !fixture.stays && fixture.expect.is_some(), "{}", fixture.id);
+        let held = match (fixture.stays, own(fixture)) {
+            (true, true) if decision.label.is_some() => Some(Held::Internal),
+            (true, false) => Some(Held::Now),
+            _ => None,
+        };
+        assert_eq!(decision.held, held, "{}", fixture.id);
+    }
 }
 
 #[tokio::test]

@@ -29,6 +29,12 @@ pub struct Fixture {
     pub headers: HashMap<String, String>,
     pub labels: Option<Vec<String>>,
     pub crm: Option<Facts>,
+    #[serde(default)]
+    pub stays: bool,
+}
+
+pub fn own(fixture: &Fixture) -> bool {
+    fixture.from.ends_with(&format!("@{}>", ME.split('@').nth(1).unwrap()))
 }
 
 pub fn fixtures(set: &str) -> Vec<Fixture> {
@@ -73,6 +79,7 @@ pub fn answers(asked: &Value, who: &str, what: &str, flags: [f64; 3]) -> Value {
         ("who", choice("who", who)),
         ("what", choice("what", what)),
         ("needs_me", json!({ "type": "noul", "noul": flags[0] })),
+        ("now", json!({ "type": "noul", "noul": 0.02 })),
         ("money", json!({ "type": "noul", "noul": flags[1] })),
         ("recruiting", json!({ "type": "noul", "noul": flags[2] })),
     ] {
@@ -104,12 +111,14 @@ impl Fake {
             fixtures: Arc::new(fixtures),
             script: Arc::new(move |asked| {
                 let subject = asked["state"]["subject"].as_str();
-                let label = known
-                    .iter()
-                    .find(|fixture| Some(fixture.subject.as_str()) == subject)
-                    .and_then(|fixture| fixture.expect.as_deref());
-                let (who, what, flags) = expected(label);
-                (200, answers(asked, who, what, flags))
+                let fixture =
+                    known.iter().find(|fixture| Some(fixture.subject.as_str()) == subject);
+                let (who, what, flags) = expected(fixture.and_then(|it| it.expect.as_deref()));
+                let mut given = answers(asked, who, what, flags);
+                if fixture.is_some_and(|it| it.stays && !own(it)) {
+                    given["result"]["answers"]["now"]["noul"] = json!(0.9);
+                }
+                (200, given)
             }),
             broken: None,
             bare: false,

@@ -1,6 +1,6 @@
 use sortera::domain::{
-    Action, Config, Facts, Held, Mail, Model, Rule, Seen, Sender, Signals, ToMe, What, Who, decide,
-    settle,
+    Action, Config, Facts, Held, Mail, Model, Outcome, Rule, Seen, Sender, Signals, ToMe, What,
+    Who, decide, settle,
 };
 
 fn mail(signals: Signals) -> Mail {
@@ -21,7 +21,16 @@ fn mail(signals: Signals) -> Mail {
 }
 
 fn saw(who: Who, what: What) -> Seen {
-    Seen { who, p_who: 0.95, what, p_what: 0.95, needs_me: 0.1, money: 0.02, recruiting: 0.02 }
+    Seen {
+        who,
+        p_who: 0.95,
+        what,
+        p_what: 0.95,
+        needs_me: 0.1,
+        now: 0.02,
+        money: 0.02,
+        recruiting: 0.02,
+    }
 }
 
 fn stranger() -> Facts {
@@ -71,7 +80,9 @@ fn who_sent_a_mail_and_what_it_is_give_its_label() {
         (Who::Stranger, What::Pitch, Some("saljmail")),
         (Who::Stranger, What::Conversation, None),
         (Who::Vendor, What::Conversation, None),
-        (Who::Colleague, What::Newsletter, None),
+        (Who::Colleague, What::Newsletter, Some("nyhetsbrev")),
+        (Who::Colleague, What::Notification, Some("aviseringar")),
+        (Who::Colleague, What::Pitch, None),
         (Who::Colleague, What::Meeting, Some("moten")),
         (Who::Private, What::Newsletter, None),
         (Who::Private, What::Meeting, None),
@@ -123,13 +134,9 @@ fn bulk_mail_leaves_the_inbox_but_never_from_someone_the_crm_knows_or_in_a_reply
         [Sender::Customer, Sender::Prospect, Sender::Candidate, Sender::Partner, Sender::Colleague]
     {
         let facts = Facts { sender, company: None };
-        let expected = if sender == Sender::Colleague {
-            (None, None)
-        } else {
-            (Some(Action::Label), Some(Held::Known))
-        };
         let seen =
             Seen { who: settle(&mail(BULK), &facts).who.unwrap_or(Who::Vendor), ..newsletter };
+        let expected = (Some(Action::Label), Some(Held::Known));
         assert_eq!(outcome(BULK, &facts, seen, false), expected, "{sender:?}");
     }
     assert_eq!(
@@ -219,4 +226,59 @@ fn a_label_switched_off_or_a_changed_rule_changes_the_outcome() {
         .rules
         .insert(0, Rule { who: Some(Who::Customer), what: None, label: Some("uppdrag".into()) });
     assert_eq!(decide(&config, &plain, &stranger(), customer).label.as_deref(), Some("uppdrag"));
+}
+
+#[test]
+fn mail_the_reader_must_see_now_stays_whatever_its_label() {
+    let automatic = Signals { automated: true, ..BULK };
+    for seen in [saw(Who::Service, What::Notification), saw(Who::Vendor, What::Newsletter)] {
+        let now = Seen { now: 0.3, ..seen };
+        let stays = (Some(Action::Label), Some(Held::Now));
+        assert_eq!(outcome(automatic, &stranger(), now, false), stays, "{:?}", seen.what);
+        let later = Seen { now: 0.29, ..seen };
+        let moves = (Some(Action::SkipInbox), None);
+        assert_eq!(outcome(automatic, &stranger(), later, false), moves, "{:?}", seen.what);
+    }
+}
+
+#[test]
+fn mail_from_the_own_domain_gets_a_label_but_never_leaves_the_inbox_by_itself() {
+    for signals in [
+        Signals { from_own_domain: true, ..BULK },
+        Signals { automated: true, from_own_domain: true, ..BULK },
+    ] {
+        let own = mail(signals);
+        let who = settle(&own, &stranger()).who.unwrap();
+        for (what, label) in [(What::Newsletter, "nyhetsbrev"), (What::Notification, "aviseringar")]
+        {
+            let decision = decide(&Config::default(), &own, &stranger(), saw(who, what));
+            assert_eq!(decision.label.as_deref(), Some(label), "{who:?} {what:?}");
+            assert_eq!(
+                (decision.action, decision.held),
+                (Some(Action::Label), Some(Held::Internal))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mail_left_alone_on_purpose_is_told_apart_from_one_that_could_not_be_decided() {
+    let plain = mail(Signals::default());
+    let decided = |seen| decide(&Config::default(), &plain, &stranger(), seen).outcome;
+    assert_eq!(decided(saw(Who::Stranger, What::Pitch)), Outcome::Labelled);
+    for seen in [
+        saw(Who::Stranger, What::Conversation),
+        saw(Who::Vendor, What::Conversation),
+        Seen { p_who: 0.4, ..saw(Who::Stranger, What::Conversation) },
+        saw(Who::Private, What::Newsletter),
+        saw(Who::Colleague, What::Pitch),
+    ] {
+        assert_eq!(decided(seen), Outcome::Alone, "{:?} {:?}", seen.who, seen.what);
+    }
+    for seen in [
+        Seen { p_what: 0.4, ..saw(Who::Stranger, What::Pitch) },
+        Seen { p_who: 0.4, p_what: 0.4, ..saw(Who::Colleague, What::Conversation) },
+    ] {
+        assert_eq!(decided(seen), Outcome::Undecided, "{:?} {:?}", seen.who, seen.what);
+    }
 }

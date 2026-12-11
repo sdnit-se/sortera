@@ -12,7 +12,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::Value;
 use sortera::clef::{CLOUDFLARE, Clef};
-use sortera::domain::{Config, Model};
+use sortera::domain::{Config, Model, Outcome};
 use sortera::pace::Pace;
 use sortera::work::preview;
 
@@ -87,7 +87,8 @@ async fn main() {
             Some("clef-flash") => vec![Model::ClefFlash],
             _ => vec![Model::ClefFlash, Model::Clef],
         };
-    let sets = option("--sets").unwrap_or_else(|| "first,second,fresh,classes".to_owned());
+    let sets =
+        option("--sets").unwrap_or_else(|| "first,second,fresh,classes,attention".to_owned());
     let (account, token) = secrets();
     let cache: BTreeMap<String, Value> = std::fs::read_to_string(CACHE)
         .ok()
@@ -117,12 +118,12 @@ async fn main() {
         .map(|label| label.key.as_str())
         .collect();
     println!(
-        "| Mails | Model | Count | Outcome right | Left unsure | Wrong label | Moved | Wrongly moved | Latency p50 / p95 | Tokens per mail | Cost per 1,000 | Calls |"
+        "| Mails | Model | Count | Outcome right | Undecided | Left alone | Wrong label | Moved | Wrongly moved | Latency p50 / p95 | Tokens per mail | Cost per 1,000 | Calls |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     let mut details = Vec::new();
     let mut dump = String::from(
-        "set\tmodel\tid\texpect\tlabel\twho\tp_who\twhat\tp_what\tneeds_me\tmoney\trecruiting\theld\tmay_move\tmoved\n",
+        "set\tmodel\tid\texpect\tlabel\twho\tp_who\twhat\tp_what\tneeds_me\tnow\tmoney\trecruiting\theld\tmay_move\tmoved\n",
     );
     for set in sets.split(',') {
         for model in &models {
@@ -144,6 +145,7 @@ async fn main() {
             let calls: Vec<(u16, u128)> = up.calls.lock().unwrap()[before..].to_vec();
             let mut right = 0;
             let mut unsure = 0;
+            let mut alone = 0;
             let mut wrong = 0;
             let mut moved = 0;
             let mut may = 0;
@@ -155,6 +157,7 @@ async fn main() {
                 let may_move =
                     fixture.expect.as_deref().is_some_and(|label| movable.contains(&label))
                         && fixture.crm.is_none()
+                        && !fixture.stays
                         && !fixture.headers.contains_key("In-Reply-To");
                 let did_move = decision.action.is_some_and(|action| action.moves());
                 let entry = per_label
@@ -164,17 +167,21 @@ async fn main() {
                 may += usize::from(may_move);
                 moved += usize::from(may_move && did_move);
                 wrongly += usize::from(!may_move && did_move);
-                if decision.label == fixture.expect {
+                alone += usize::from(decision.outcome == Outcome::Alone);
+                if decision.outcome == Outcome::Undecided {
+                    unsure += 1;
+                } else if decision.label == fixture.expect {
                     right += 1;
                     entry.0 += 1;
-                } else if decision.label.is_none() {
-                    unsure += 1;
                 } else {
                     wrong += 1;
                 }
-                if decision.label != fixture.expect || may_move != did_move {
+                if decision.label != fixture.expect
+                    || may_move != did_move
+                    || decision.outcome == Outcome::Undecided
+                {
                     misses.push(format!(
-                        "  {}: {} → {} ({:?} {:.2}, {:?} {:.2}, needs {:.2}, money {:.2}, recruiting {:.2}, held {:?}{})",
+                        "  {}: {} → {} ({:?} {:.2}, {:?} {:.2}, needs {:.2}, now {:.2}, money {:.2}, recruiting {:.2}, held {:?}{})",
                         fixture.id,
                         fixture.expect.as_deref().unwrap_or("-"),
                         decision.label.as_deref().unwrap_or("-"),
@@ -183,6 +190,7 @@ async fn main() {
                         decision.what,
                         decision.p_what,
                         decision.needs_me,
+                        decision.now,
                         decision.money,
                         decision.recruiting,
                         decision.held,
@@ -190,7 +198,7 @@ async fn main() {
                     ));
                 }
                 dump.push_str(&format!(
-                    "{set}\t{}\t{}\t{}\t{}\t{:?}\t{:.3}\t{:?}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:?}\t{may_move}\t{did_move}\n",
+                    "{set}\t{}\t{}\t{}\t{}\t{:?}\t{:.3}\t{:?}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:?}\t{may_move}\t{did_move}\n",
                     model.name(),
                     fixture.id,
                     fixture.expect.as_deref().unwrap_or("-"),
@@ -200,6 +208,7 @@ async fn main() {
                     decision.what,
                     decision.p_what,
                     decision.needs_me,
+                    decision.now,
                     decision.money,
                     decision.recruiting,
                     decision.held,
@@ -211,7 +220,7 @@ async fn main() {
             let took: Vec<u128> =
                 calls.iter().filter(|(status, _)| *status == 200).map(|call| call.1).collect();
             println!(
-                "| {set} | {} | {} | {right} | {unsure} | {wrong} | {moved} of {may} | {wrongly} | {} / {} ms | {tokens:.0} | ${:.3} | {} ({} × 429) |",
+                "| {set} | {} | {} | {right} | {unsure} | {alone} | {wrong} | {moved} of {may} | {wrongly} | {} / {} ms | {tokens:.0} | ${:.3} | {} ({} × 429) |",
                 model.name(),
                 mails.len(),
                 percentile(&took, 0.5),
