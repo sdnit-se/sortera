@@ -29,7 +29,10 @@ pub enum Failure {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Previewed {
+    #[serde(rename = "inInbox")]
+    pub in_inbox: bool,
     pub from: String,
+    pub date: String,
     pub subject: String,
     pub decision: Decision,
     pub tokens: u64,
@@ -89,7 +92,14 @@ pub async fn preview(
                 facts.sender = Sender::Correspondent;
                 decision = decide(config, &mail, &facts, seen);
             }
-            Ok(Previewed { decision, from: mail.from_address, subject: mail.subject, tokens })
+            Ok(Previewed {
+                in_inbox: mail.in_inbox,
+                decision,
+                from: mail.from_address,
+                date: mail.date,
+                subject: mail.subject,
+                tokens,
+            })
         })
         .buffered(AT_ONCE)
         .try_collect()

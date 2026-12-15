@@ -13,6 +13,7 @@ pub struct Gmail {
     pub http: reqwest::Client,
     pub base: String,
     pub token: String,
+    pub expected_account: Option<String>,
     pub pace: Pace,
 }
 
@@ -147,9 +148,11 @@ fn to_mail(message: Message, me: &str) -> Mail {
         recipients: to.len() + cc.len(),
         subject: header("subject").to_owned(),
         date: header("date").to_owned(),
-        is_reply: !signals.bulk()
-            && (!header("in-reply-to").is_empty()
-                || ["re:", "sv:"].iter().any(|prefix| lower("subject").starts_with(prefix))),
+        in_inbox: message.label_ids.iter().any(|label| label == "INBOX"),
+        starred: message.label_ids.iter().any(|label| label == "STARRED"),
+        is_reply: !header("in-reply-to").is_empty()
+            || (!signals.bulk()
+                && ["re:", "sv:"].iter().any(|prefix| lower("subject").starts_with(prefix))),
         signals,
         category: message
             .label_ids
@@ -185,6 +188,11 @@ impl Gmail {
 
     pub async fn me(&self) -> Result<String, GmailError> {
         let profile: Profile = self.read("profile", "/profile", &[]).await?;
+        if let Some(expected) = &self.expected_account
+            && !profile.email_address.eq_ignore_ascii_case(expected)
+        {
+            return Err(GmailError { op: "profile", status: Some(403) });
+        }
         Ok(profile.email_address.to_lowercase())
     }
 

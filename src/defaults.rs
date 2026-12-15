@@ -24,11 +24,11 @@ pub fn rules() -> Vec<Rule> {
 
 impl Default for Config {
     fn default() -> Self {
-        let label = |key: &str, name: &str, action, description: &str| Label {
+        let label = |key: &str, name: &str, description: &str| Label {
             key: key.to_owned(),
             name: name.to_owned(),
             description: description.to_owned(),
-            action,
+            action: Action::Label,
             on: true,
         };
         Self {
@@ -37,53 +37,57 @@ impl Default for Config {
                 label(
                     "kunder",
                     "Kunder",
-                    Action::Label,
                     "Mail som en människa hos en kund eller möjlig kund har skrivit till mig, oavsett vad det handlar om.",
                 ),
                 label(
                     "uppdrag",
                     "Uppdrag",
-                    Action::Label,
                     "Förfrågningar om konsultuppdrag från konsultmäklare, portaler och upphandlingar, och besked om dem.",
                 ),
                 label(
                     "kandidater",
                     "Kandidater",
-                    Action::Label,
                     "Mail från eller om personer som söker jobb hos oss eller erbjuds som konsulter.",
                 ),
                 label(
                     "moten",
                     "Möten",
-                    Action::Label,
                     "Automatiska utskick från en kalender: inbjudningar, svar, ändringar och inställda möten.",
                 ),
                 label(
                     "ekonomi",
                     "Ekonomi",
-                    Action::Label,
                     "Fakturor, kvitton, betalningspåminnelser, utlägg, lön, moms och skatt, och besked från banken.",
                 ),
                 label(
                     "aviseringar",
                     "Aviseringar",
-                    Action::SkipInbox,
                     "Automatiska meddelanden från tjänster och verktyg som ingen människa har skrivit.",
                 ),
                 label(
                     "nyhetsbrev",
                     "Nyhetsbrev",
-                    Action::SkipInbox,
                     "Nyhetsbrev, reklam, erbjudanden och inbjudningar till event som skickas till många.",
                 ),
                 label(
                     "saljmail",
                     "Säljmail",
-                    Action::Label,
                     "Någon jag inte känner vill sälja något till mig eller boka ett möte.",
                 ),
             ],
             rules: rules(),
         }
+    }
+}
+
+impl Config {
+    pub fn archive_preview() -> Self {
+        let mut config = Self::default();
+        for label in &mut config.labels {
+            if matches!(label.key.as_str(), "nyhetsbrev" | "aviseringar") {
+                label.action = Action::SkipInbox;
+            }
+        }
+        config
     }
 }

@@ -14,6 +14,8 @@ fn mail(signals: Signals) -> Mail {
         subject: "Ämne".into(),
         date: "Wed, 9 Dec 2026 14:02:00 +0100".into(),
         is_reply: false,
+        in_inbox: true,
+        starred: false,
         signals,
         category: None,
         snippet: String::new(),
@@ -49,7 +51,7 @@ fn outcome(
     reply: bool,
 ) -> (Option<Action>, Option<Held>) {
     let mail = Mail { is_reply: reply, ..mail(signals) };
-    let decision = decide(&Config::default(), &mail, facts, seen);
+    let decision = decide(&Config::archive_preview(), &mail, facts, seen);
     (decision.action, decision.held)
 }
 
@@ -158,7 +160,7 @@ fn without_bulk_headers_a_mail_leaves_only_when_two_answers_agree() {
     let to_me_alone = Seen { many: 0.59, ..mailing };
     let stays = (Some(Action::Label), Some(Held::Unproven));
     assert_eq!(outcome(bare, &stranger(), to_me_alone, false), stays);
-    let from_a_service = Seen { p_who: 0.45, ..saw(Who::Service, What::Notification) };
+    let from_a_service = saw(Who::Service, What::Notification);
     assert_eq!(outcome(bare, &stranger(), from_a_service, false), (Some(Action::SkipInbox), None));
     let from_a_person = saw(Who::Stranger, What::Notification);
     assert_eq!(outcome(bare, &stranger(), from_a_person, false), stays);
@@ -169,14 +171,25 @@ fn without_bulk_headers_a_mail_leaves_only_when_two_answers_agree() {
 }
 
 #[test]
-fn a_reply_stays_unless_a_service_sent_it() {
+fn a_service_cannot_archive_a_reply_or_a_tentative_notice() {
     let notification = saw(Who::Stranger, What::Notification);
     assert_eq!(
         outcome(BULK, &stranger(), notification, true),
         (Some(Action::Label), Some(Held::Reply))
     );
     let from_a_service = saw(Who::Service, What::Notification);
-    assert_eq!(outcome(BULK, &stranger(), from_a_service, true), (Some(Action::SkipInbox), None));
+    assert_eq!(
+        outcome(BULK, &stranger(), from_a_service, true),
+        (Some(Action::Label), Some(Held::Reply))
+    );
+    for tentative in
+        [Seen { p_who: 0.45, ..from_a_service }, Seen { p_what: 0.55, ..from_a_service }]
+    {
+        assert_eq!(
+            outcome(BULK, &stranger(), tentative, false),
+            (Some(Action::Label), Some(Held::Unproven))
+        );
+    }
 }
 
 #[test]
@@ -195,7 +208,7 @@ fn a_clear_assignment_outranks_a_known_customer() {
 
 #[test]
 fn money_mail_is_ekonomi_whoever_sent_it_and_never_leaves_the_inbox() {
-    let config = Config::default();
+    let config = Config::archive_preview();
     let automatic = mail(Signals { automated: true, ..BULK });
     for who in [Who::Customer, Who::Service, Who::Colleague, Who::Candidate] {
         let seen = Seen { money: 0.5, ..saw(who, What::Notification) };
@@ -264,7 +277,7 @@ fn mail_from_the_own_domain_gets_a_label_but_never_leaves_the_inbox_by_itself() 
         let who = settle(&own, &stranger()).who.unwrap();
         for (what, label) in [(What::Newsletter, "nyhetsbrev"), (What::Notification, "aviseringar")]
         {
-            let decision = decide(&Config::default(), &own, &stranger(), saw(who, what));
+            let decision = decide(&Config::archive_preview(), &own, &stranger(), saw(who, what));
             assert_eq!(decision.label.as_deref(), Some(label), "{who:?} {what:?}");
             assert_eq!(
                 (decision.action, decision.held),

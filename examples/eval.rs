@@ -110,7 +110,7 @@ async fn main() {
     let router = Router::new().route("/{*rest}", post(forward)).with_state(up.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
-    let defaults = Config::default();
+    let defaults = Config::archive_preview();
     let movable: Vec<&str> = defaults
         .labels
         .iter()
@@ -141,7 +141,7 @@ async fn main() {
                 token: "through-the-proxy".into(),
                 pace: Pace { tries: 6, base: Duration::from_secs(1) },
             };
-            let config = Config { model: *model, ..Config::default() };
+            let config = Config { model: *model, ..Config::archive_preview() };
             let before = up.calls.lock().unwrap().len();
             let mails = preview(&mailbox, &config, fixtures.len()).await.expect("preview failed");
             let calls: Vec<(u16, u128)> = up.calls.lock().unwrap()[before..].to_vec();

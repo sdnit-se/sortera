@@ -160,6 +160,7 @@ pub fn mailbox(url: &str) -> Mailbox {
             http: http.clone(),
             base: format!("{url}/gmail"),
             token: "fake".into(),
+            expected_account: None,
             pace,
         },
         clef: Clef {

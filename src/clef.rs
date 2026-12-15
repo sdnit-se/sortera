@@ -120,6 +120,7 @@ fn choice(instructions: &str, criteria: &[(&str, &str)]) -> Value {
 }
 
 pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Value {
+    let written_reply = mail.is_reply && !mail.signals.bulk();
     let mut questions = Map::new();
     if settled.who.is_none() {
         let partner = facts.sender == Sender::Partner;
@@ -134,7 +135,7 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
         let customer = settled.who == Some(Who::Customer);
         let offered: Vec<_> = WHAT
             .iter()
-            .filter(|(key, _)| !(mail.is_reply && *key == "meeting"))
+            .filter(|(key, _)| !(written_reply && *key == "meeting"))
             .filter(|(key, _)| !(customer && *key == "inquiry"))
             .copied()
             .collect();
@@ -203,7 +204,7 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
             "recipients": mail.recipients,
             "subject": mail.subject,
             "date": mail.date,
-            "is_reply": mail.is_reply,
+            "is_reply": written_reply,
             "headers_say": mail.signals,
             "gmail_category": mail.category,
             "crm": facts,

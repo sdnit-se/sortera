@@ -17,6 +17,12 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 - `--model clef` or `SORTERA_MODEL=clef` runs one model. `--sets classes` runs one set. `--bare` strips the bulk-mail headers from every fixture. `--fresh-answers` ignores the answers cached under `target/`.
 - The server reads its settings from the environment: `SORTERA_LISTEN`, `GMAIL_ACCESS_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and optionally `GMAIL_API_URL`, `CLOUDFLARE_API_URL` and `SCOPE_CONTEXT_URL`. A secret may come as `NAME_FILE`.
 
+### Review in Scope
+
+New configurations use labels only. To try archiving a category, set that label’s action to `skipInbox` in the preview configuration. The fixture evaluator explicitly enables this for newsletters and notifications so the archive protections are always exercised.
+
+Scope runs `sortera review` for one preview. The parent sends the selected account address and its short-lived Google access token as JSON fields `account` and `accessToken` on standard input. The account must match the Gmail profile before any messages are listed. Standard output contains the eight labels and up to 200 preview rows. `canArchive` describes what is possible if the reader opts in. The parent discards the rows when the preview closes. No Gmail changes are possible.
+
 ## What is here
 
 | File | What it holds |
@@ -41,7 +47,7 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
    - `Auto-Submitted` or a no-reply address makes the sender a service. The mailbox's own domain makes them a colleague.
    - A calendar file in the headers makes the mail a meeting, with no model call at all.
    - `List-Id`, `List-Unsubscribe` and `Precedence: bulk` mark bulk mail.
-   - A reply is `In-Reply-To`, or a subject starting with Re: or Sv:, on mail that is not bulk or automatic. A code host's "Re: [repo] …" notice is not a reply.
+   - An `In-Reply-To` header protects a reply even when a service delivers it. On ordinary mail, Re: or Sv: also counts. A subject prefix alone is insufficient on automated mail.
    - A reply is a written answer, so "calendar message" is not offered for it. A known customer is not offered "inquiry", since both mean Kunder.
 2. **Clef answers up to seven questions in one call.**
    - Who sent it, and what kind of mail it is.
@@ -74,20 +80,20 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
    **Mail from the mailbox's own domain gets a label, and never leaves the inbox by itself.** A newsletter or a notification from a colleague gets Nyhetsbrev or Aviseringar like any other. Everything else from a colleague gets no label. Whatever its label, mail from the own domain stays, held as `internal`. The first real mailbox had 19 of its 31 unsure mails from its own domain, all round or automated mail, so a label helps. But a colleague's mail is what a seller reads first, and the model cannot always tell a round mail from a colleague writing to them. A wrong label there is cheap to ignore. A wrong move is not.
 
 5. **A mail leaves the inbox only when all of this holds:**
-   - its label is set to move mail;
+   - it is in the inbox, unstarred and its label is set to archive mail;
    - the model does not say the reader must see it at once, or that the reader is asked personally to do something;
    - it is not money, by a lower bar than the one for the label;
    - neither the CRM nor the reader's sent mail knows the sender;
    - it is not from the mailbox's own domain;
-   - it is not a reply, unless a service sent it;
-   - there is proof it is bulk: a bulk header or a no-reply address, or two answers that agree. A notification is proven when the model also says a service sent it. A newsletter is proven when the model also says it was written for many.
+   - it is not a reply;
+   - both the service and notification answers reach 0.70, or the newsletter answer reaches 0.50 and has a bulk signal or a “written for many” answer above its floor.
 
 **An answer below its floor is not used.** The floors sit beside the model choice in `Model::limits()`.
 
 ## What a decision says
 
 - `outcome` is `labelled` when a rule gave a label, `alone` when a rule says to leave the mail alone, and `undecided` when no rule matched because an answer fell below its floor. Private mail, a colleague's own mail and a conversation between people are left alone on purpose. Both `alone` and `undecided` mean no label, and the mail stays in the inbox.
-- `held` says why a mail with a moving label stays: `now`, `asked`, `money`, `known`, `internal`, `reply` or `unproven`, checked in that order. `known` means the CRM or the reader's sent mail knows the sender.
+- `held` says why a mail with a moving label stays: `outside`, `starred`, `now`, `asked`, `money`, `known`, `internal`, `reply` or `unproven`, checked in that order. `known` means the CRM or the reader's sent mail knows the sender.
 
 ## Results, 11 December 2026
 
@@ -108,6 +114,8 @@ Independent agents wrote the mails and graded each commit. I never saw the mails
 Grade 2 named three causes: automatic notices with a "Re:" subject were treated as replies and never moved, clef-flash hesitated on clear bulk mail without headers, and a customer's formal call-off got Kunder. Commit a4ac2b0 changed the setup for each.
 
 ### The first real mailbox
+
+The five previews on 11 December used substantially the same messages. These are development results. They cannot establish accuracy on unseen mail.
 
 On 11 December the commit before this one previewed 200 mails from a real mailbox, with clef and no CRM. 169 got a label, 31 none, and 140 would have left the inbox. At least 19 of the 140 were mail the person must see at once, of the kinds above. 19 of the 31 without a label were round or automated mail from the mailbox's own domain. Commit 6ddd3de was built against those kinds. The mails were not read.
 

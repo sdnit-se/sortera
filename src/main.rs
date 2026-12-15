@@ -1,10 +1,14 @@
 use std::process::ExitCode;
 
+use serde::Deserialize;
+use serde_json::json;
 use sortera::api::operations;
 use sortera::clef::{CLOUDFLARE, Clef};
+use sortera::domain::{Action, Config};
 use sortera::gmail::{GOOGLE, Gmail};
+use sortera::ops::Refusal;
 use sortera::pace::Pace;
-use sortera::work::{Crm, Mailbox};
+use sortera::work::{Crm, Mailbox, preview};
 use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -24,13 +28,14 @@ fn secret(name: &str) -> Result<String, String> {
     }
 }
 
-fn mailbox() -> Result<Mailbox, String> {
+fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, String> {
     let http = reqwest::Client::new();
     Ok(Mailbox {
         gmail: Gmail {
             http: http.clone(),
             base: variable("GMAIL_API_URL").unwrap_or_else(|| GOOGLE.to_owned()),
-            token: secret("GMAIL_ACCESS_TOKEN")?,
+            token,
+            expected_account,
             pace: Pace::default(),
         },
         clef: Clef {
@@ -45,8 +50,46 @@ fn mailbox() -> Result<Mailbox, String> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Review {
+    account: String,
+    access_token: String,
+}
+
+async fn review() -> Result<(), String> {
+    let input: Review = serde_json::from_reader(std::io::stdin()).map_err(|_| "Invalid input")?;
+    let mailbox = mailbox(input.access_token, Some(input.account))?;
+    let config = Config::archive_preview();
+    let mails = preview(&mailbox, &config, 200).await.map_err(|error| Refusal::from(error).code)?;
+    let labels: Vec<_> = config
+        .labels
+        .iter()
+        .map(|label| {
+            json!({
+                "key": label.key, "name": label.name, "description": label.description,
+                "canArchive": label.action.moves(),
+            })
+        })
+        .collect();
+    let messages: Vec<_> = mails
+        .iter()
+        .map(|mail| {
+            let decision = &mail.decision;
+            json!({
+                "id": decision.message_id, "subject": mail.subject, "from": mail.from,
+                "date": mail.date, "inInbox": mail.in_inbox, "label": decision.label,
+                "outcome": decision.outcome, "held": decision.held,
+                "canArchive": decision.action.is_some_and(Action::moves),
+            })
+        })
+        .collect();
+    serde_json::to_writer(std::io::stdout(), &json!({ "labels": labels, "mails": messages }))
+        .map_err(|_| "Could not write preview".to_owned())
+}
+
 async fn serve() -> Result<(), String> {
-    let operations = operations(mailbox()?);
+    let operations = operations(mailbox(secret("GMAIL_ACCESS_TOKEN")?, None)?);
     if std::env::args().nth(1).as_deref() == Some("schema") {
         println!("{:#}", operations.schema());
         return Ok(());
@@ -68,8 +111,15 @@ async fn serve() -> Result<(), String> {
 async fn main() -> ExitCode {
     let ours =
         filter_fn(|meta| meta.target().starts_with("sortera") || *meta.level() <= Level::WARN);
-    tracing_subscriber::registry().with(fmt::layer().json().with_filter(ours)).init();
-    match serve().await {
+    tracing_subscriber::registry()
+        .with(fmt::layer().json().with_writer(std::io::stderr).with_filter(ours))
+        .init();
+    let result = if std::env::args().nth(1).as_deref() == Some("review") {
+        review().await
+    } else {
+        serve().await
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             tracing::error!(reason, "stopped");

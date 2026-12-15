@@ -120,6 +120,8 @@ pub struct Mail {
     pub subject: String,
     pub date: String,
     pub is_reply: bool,
+    pub in_inbox: bool,
+    pub starred: bool,
     pub signals: Signals,
     pub category: Option<String>,
     pub snippet: String,
@@ -147,6 +149,8 @@ pub struct Settled {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Held {
+    Outside,
+    Starred,
     Now,
     Asked,
     Money,
@@ -186,7 +190,7 @@ pub struct Decision {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
-    pub who: f64,
+    pub confident: f64,
     pub what: f64,
     pub clear: f64,
     pub backed: f64,
@@ -212,7 +216,7 @@ impl Model {
             Self::Clef => (0.5, 0.65, 0.6),
         };
         Limits {
-            who: 0.7,
+            confident: 0.7,
             what: 0.5,
             clear,
             backed: 0.35,
@@ -268,7 +272,7 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
 
 pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decision {
     let limits = config.model.limits();
-    let who = (seen.p_who >= limits.who).then_some(seen.who);
+    let who = (seen.p_who >= limits.confident).then_some(seen.who);
     let bulk = mail.signals.bulk();
     let backed = match seen.what {
         What::Notification => seen.who == Who::Service,
@@ -299,9 +303,18 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         (Some(_), None) => Outcome::Alone,
         (None, None) => Outcome::Undecided,
     };
+    let proven = match what {
+        Some(What::Notification) => who == Some(Who::Service) && seen.p_what >= limits.confident,
+        Some(What::Newsletter) => (bulk || backed) && seen.p_what >= limits.what,
+        _ => false,
+    };
     let held = match label {
         Some(label) if label.action.moves() => {
-            if seen.now >= limits.now {
+            if !mail.in_inbox {
+                Some(Held::Outside)
+            } else if mail.starred {
+                Some(Held::Starred)
+            } else if seen.now >= limits.now {
                 Some(Held::Now)
             } else if seen.needs_me >= limits.asked {
                 Some(Held::Asked)
@@ -311,9 +324,9 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
                 Some(Held::Known)
             } else if mail.signals.from_own_domain {
                 Some(Held::Internal)
-            } else if mail.is_reply && who != Some(Who::Service) {
+            } else if mail.is_reply {
                 Some(Held::Reply)
-            } else if seen.p_what < limits.what || !(bulk || backed) {
+            } else if !proven {
                 Some(Held::Unproven)
             } else {
                 None
