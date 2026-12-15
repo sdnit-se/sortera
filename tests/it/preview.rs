@@ -283,9 +283,14 @@ async fn the_scope_review_is_bound_to_the_selected_account_before_reading_any_ma
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let fake = only("n1");
+    let mut news = only("n1").fixtures.to_vec();
+    let mut archived = news[0].clone();
+    archived.id = "archived".to_owned();
+    archived.labels = Some(vec![]);
+    news.push(archived);
+    let fake = Fake::new(news);
     let url = fake.clone().serve().await;
-    let review = |account: &'static str| {
+    let review = |account: &'static str, since: Option<&'static str>| {
         let url = url.clone();
         tokio::task::spawn_blocking(move || {
             let mut child = Command::new(env!("CARGO_BIN_EXE_sortera"))
@@ -300,16 +305,16 @@ async fn the_scope_review_is_bound_to_the_selected_account_before_reading_any_ma
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let input = json!({ "account": account, "accessToken": "fake" });
+            let input = json!({ "account": account, "accessToken": "fake", "since": since });
             write!(child.stdin.take().unwrap(), "{input}").unwrap();
             child.wait_with_output().unwrap()
         })
     };
-    let other = review("another@example.test").await.unwrap();
+    let other = review("another@example.test", None).await.unwrap();
     assert!(!other.status.success());
     assert!(other.stdout.is_empty());
     assert_eq!(fake.calls.lock().unwrap().len(), 1);
-    let own = review(crate::fake::ME).await.unwrap();
+    let own = review(crate::fake::ME, None).await.unwrap();
     assert!(own.status.success());
     let data: Value = serde_json::from_slice(&own.stdout).unwrap();
     assert_eq!(data["mails"][0]["label"], "nyhetsbrev");
@@ -318,4 +323,13 @@ async fn the_scope_review_is_bound_to_the_selected_account_before_reading_any_ma
         data["labels"].as_array().unwrap().iter().filter(|l| l["canArchive"] == true).count(),
         2
     );
+    let updates = review(crate::fake::ME, Some("10")).await.unwrap();
+    assert!(updates.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&updates.stdout).unwrap(),
+        json!({"historyId": "20", "mails": [{"id":"n1","label":"nyhetsbrev"}]}),
+    );
+    let expired = review(crate::fake::ME, Some("2")).await.unwrap();
+    assert!(!expired.status.success());
+    assert!(expired.stdout.is_empty());
 }

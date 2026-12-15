@@ -48,6 +48,28 @@ struct List {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct History {
+    history_id: String,
+    next_page_token: Option<String>,
+    #[serde(default)]
+    history: Vec<Change>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Change {
+    id: String,
+    #[serde(default)]
+    messages_added: Vec<Added>,
+}
+
+#[derive(Deserialize)]
+struct Added {
+    message: Listed,
+}
+
+#[derive(Deserialize)]
 struct Listed {
     id: String,
 }
@@ -202,16 +224,60 @@ impl Gmail {
         Ok(list.messages.into_iter().map(|message| message.id).collect())
     }
 
+    pub async fn arrivals(&self, since: &str) -> Result<(Vec<String>, String), GmailError> {
+        let query = [
+            ("startHistoryId", since),
+            ("historyTypes", "messageAdded"),
+            ("labelId", "INBOX"),
+            ("maxResults", "50"),
+        ];
+        let changes: History = self.read("history", "/history", &query).await?;
+        let cursor = match changes.next_page_token {
+            None => changes.history_id,
+            Some(_) => changes
+                .history
+                .last()
+                .map(|change| change.id.clone())
+                .ok_or(GmailError { op: "history", status: None })?,
+        };
+        let mut ids: Vec<_> = changes
+            .history
+            .into_iter()
+            .flat_map(|change| change.messages_added)
+            .map(|added| added.message.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok((ids, cursor))
+    }
+
     pub async fn wrote_to(&self, address: &str) -> Result<bool, GmailError> {
         let query = [("maxResults", "1"), ("q", &*format!("in:sent to:{address}"))];
         let list: List = self.read("sent", "/messages", &query).await?;
         Ok(!list.messages.is_empty())
     }
 
-    pub async fn mail(&self, id: &str, me: &str) -> Result<Mail, GmailError> {
+    pub async fn mail(
+        &self,
+        id: &str,
+        me: &str,
+        inbox_only: bool,
+    ) -> Result<Option<Mail>, GmailError> {
         let mut query = vec![("format", "metadata")];
         query.extend(HEADERS.iter().map(|name| ("metadataHeaders", *name)));
-        let message = self.read("get", &format!("/messages/{id}"), &query).await?;
-        Ok(to_mail(message, me))
+        let message = match self.read::<Message>("get", &format!("/messages/{id}"), &query).await {
+            Err(error) if inbox_only && error.status == Some(404) => return Ok(None),
+            result => result?,
+        };
+        if inbox_only
+            && (!message.label_ids.iter().any(|label| label == "INBOX")
+                || message
+                    .label_ids
+                    .iter()
+                    .any(|label| matches!(label.as_str(), "SENT" | "DRAFT" | "SPAM" | "TRASH")))
+        {
+            return Ok(None);
+        }
+        Ok(Some(to_mail(message, me)))
     }
 }

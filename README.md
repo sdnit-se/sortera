@@ -21,7 +21,9 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 
 New configurations use labels only. To try archiving a category, set that label’s action to `skipInbox` in the preview configuration. The fixture evaluator explicitly enables this for newsletters and notifications so the archive protections are always exercised.
 
-Scope runs `sortera review` for one preview. The parent sends the selected account address and its short-lived Google access token as JSON fields `account` and `accessToken` on standard input. The account must match the Gmail profile before any messages are listed. Standard output contains the eight labels and up to 200 preview rows. `canArchive` describes what is possible if the reader opts in. The parent discards the rows when the preview closes. No Gmail changes are possible.
+Scope runs `sortera review` for one preview. The parent sends the selected account address and its short-lived Google access token as JSON fields `account` and `accessToken` on standard input. The account must match the Gmail profile before any messages are listed. Standard output contains the eight labels and up to 200 preview rows. `canArchive` describes what is possible if the reader opts in. The review command cannot change Gmail.
+
+For a person who has turned on sorting, Scope can also pass a Gmail history ID as `since`. The command checks only new arrivals still in the inbox. It returns message IDs, suggested label keys and the next history ID. An expired history ID fails the request. Scope only advances the cursor after applying the decisions.
 
 ## What is here
 

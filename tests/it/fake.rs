@@ -231,6 +231,19 @@ async fn gmail(
     let found = |id: &str| fake.fixtures.iter().find(|fixture| fixture.id == id);
     match rest.as_str() {
         "profile" => (StatusCode::OK, Json(json!({ "emailAddress": ME }))),
+        "history"
+            if values("startHistoryId") == ["10"]
+                && values("historyTypes") == ["messageAdded"]
+                && values("labelId") == ["INBOX"] =>
+        {
+            (
+                StatusCode::OK,
+                Json(json!({ "historyId": "90", "nextPageToken": "more", "history": [
+                    {"id":"11", "messagesAdded": [{"message":{"id":"n1"}}, {"message":{"id":"gone"}}]},
+                    {"id":"20", "messagesAdded": [{"message":{"id":"archived"}}, {"message":{"id":"n1"}}]},
+                ]})),
+            )
+        }
         "messages" if values("q").first().is_some_and(|q| q.starts_with("in%3Asent")) => {
             let wanted =
                 format!("<{}>", values("q")[0].rsplit("to%3A").next().unwrap().replace("%40", "@"));

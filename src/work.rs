@@ -62,16 +62,36 @@ pub async fn preview(
     config: &Config,
     limit: usize,
 ) -> Result<Vec<Previewed>, Failure> {
+    let me = mailbox.gmail.me().await.map_err(Failure::Gmail)?;
+    let ids = mailbox.gmail.recent(limit).await.map_err(Failure::Gmail)?;
+    classify(mailbox, config, &me, ids, false).await
+}
+
+pub async fn arrivals(mailbox: &Mailbox, since: &str) -> Result<(Vec<Previewed>, String), Failure> {
+    let me = mailbox.gmail.me().await.map_err(Failure::Gmail)?;
+    let (ids, cursor) = mailbox.gmail.arrivals(since).await.map_err(Failure::Gmail)?;
+    let mails = classify(mailbox, &Config::default(), &me, ids, true).await?;
+    Ok((mails, cursor))
+}
+
+async fn classify(
+    mailbox: &Mailbox,
+    config: &Config,
+    me: &str,
+    ids: Vec<String>,
+    inbox_only: bool,
+) -> Result<Vec<Previewed>, Failure> {
     let Mailbox { gmail, clef, crm } = mailbox;
-    let me = gmail.me().await.map_err(Failure::Gmail)?;
-    let ids = gmail.recent(limit).await.map_err(Failure::Gmail)?;
-    let me = &me;
     let mails: Vec<Mail> = stream::iter(ids)
-        .map(|id| async move { gmail.mail(&id, me).await })
+        .map(|id| async move { gmail.mail(&id, me, inbox_only).await })
         .buffered(AT_ONCE)
+        .try_filter_map(|mail| std::future::ready(Ok(mail)))
         .try_collect()
         .await
         .map_err(Failure::Gmail)?;
+    if mails.is_empty() {
+        return Ok(vec![]);
+    }
     let senders: Vec<_> = mails.iter().map(|mail| mail.from_address.as_str()).collect();
     let known = &crm.facts(&senders).await?;
     stream::iter(mails)

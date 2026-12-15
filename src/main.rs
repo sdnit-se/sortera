@@ -8,7 +8,7 @@ use sortera::domain::{Action, Config};
 use sortera::gmail::{GOOGLE, Gmail};
 use sortera::ops::Refusal;
 use sortera::pace::Pace;
-use sortera::work::{Crm, Mailbox, preview};
+use sortera::work::{Crm, Mailbox, arrivals, preview};
 use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -55,11 +55,31 @@ fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, S
 struct Review {
     account: String,
     access_token: String,
+    since: Option<String>,
 }
 
 async fn review() -> Result<(), String> {
     let input: Review = serde_json::from_reader(std::io::stdin()).map_err(|_| "Invalid input")?;
     let mailbox = mailbox(input.access_token, Some(input.account))?;
+    if let Some(since) = input.since {
+        if since.is_empty() || !since.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("Invalid history cursor".to_owned());
+        }
+        let (mails, cursor) =
+            arrivals(&mailbox, &since).await.map_err(|error| Refusal::from(error).code)?;
+        let decisions: Vec<_> = mails
+            .into_iter()
+            .filter_map(|mail| {
+                let label = mail.decision.label?;
+                Some(json!({ "id": mail.decision.message_id, "label": label }))
+            })
+            .collect();
+        return serde_json::to_writer(
+            std::io::stdout(),
+            &json!({ "historyId": cursor, "mails": decisions }),
+        )
+        .map_err(|_| "Could not write decisions".to_owned());
+    }
     let config = Config::archive_preview();
     let mails = preview(&mailbox, &config, 200).await.map_err(|error| Refusal::from(error).code)?;
     let labels: Vec<_> = config
