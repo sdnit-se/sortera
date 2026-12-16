@@ -104,7 +104,7 @@ Scope passes JSON on standard input and reads JSON on standard output. Sortera s
 6. **A mail leaves the inbox only when every label votes to move it.** There must be at least one label, and each must have action `skipInbox`. A matching `when` rule is proof for that label. A description alone never is. A built-in chosen by the model needs the following proof.
    - A notification needs both service and notification scores of at least 0.70. A newsletter needs a score of at least 0.50 and a bulk signal or a “written for many” answer above its floor.
    - The sender must be outside the mailbox’s domain and unknown to the CRM. For mail without bulk headers, the sent-mail check must also find no correspondence.
-   - Even an explicit rule cannot move mail outside the inbox, starred mail, a reply, money paperwork, mail the reader must see at once or a personal request.
+   - Even an explicit rule cannot move mail outside the inbox, starred mail, a reply, money paperwork, mail the reader must see at once or a personal request. The same goes for a mail whose sender address could not be read: it gets its labels, is held as `unproven`, and no sent-mail check is made for it.
 
 ## What a decision says
 
