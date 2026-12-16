@@ -189,3 +189,40 @@ async fn review_can_show_a_small_first_batch() {
     let first = run(&url, "review", input).await;
     assert_eq!(first["mails"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_display_name_written_as_an_address_is_never_taken_for_the_address() {
+    let mail = crate::fake::Fixture {
+        from: r#""pilot@project.example" <other@project.example>"#.into(),
+        to: Some(format!(r#""Last, First" <first@team.example>, {ME}"#)),
+        cc: Some(r#""cc@posing.example" <real@copy.example>"#.into()),
+        ..news()
+    };
+    let empty = crate::fake::Fixture {
+        id: "empty-angle".into(),
+        from: r#""pilot@project.example" <>"#.into(),
+        ..news()
+    };
+    let url = Fake::new(vec![mail, empty]).serve().await;
+    let rule = |key: &str, field: &str, text: &str| json!({"key":key,"name":key,"on":true,"action":"label","when":[{"field":field,"contains":text}]});
+    let config = json!({"labels":[
+        rule("pilot", "from", "pilot@project.example"),
+        rule("other", "from", "other@project.example"),
+        rule("posing", "to", "@posing.example"),
+        rule("copy", "to", "@copy.example"),
+        rule("team", "to", "first@team.example"),
+    ]});
+    let input = json!({"account":ME,"accessToken":"fake","config":config});
+    let review = run(&url, "review", input).await;
+    let mails = review["mails"].as_array().unwrap();
+    let row = |id: &str| mails.iter().find(|mail| mail["id"] == id).unwrap();
+    let own = |id: &str| -> Vec<&str> {
+        let labels = row(id)["labels"].as_array().unwrap().iter().filter_map(|key| key.as_str());
+        labels.filter(|key| ["pilot", "other", "posing", "copy", "team"].contains(key)).collect()
+    };
+    assert_eq!(row("n1")["fromAddress"], "other@project.example");
+    assert_eq!(row("n1")["fromName"], "pilot@project.example");
+    assert_eq!(own("n1"), ["other", "copy", "team"]);
+    assert_eq!(row("empty-angle")["fromAddress"], "");
+    assert!(own("empty-angle").is_empty());
+}

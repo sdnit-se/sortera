@@ -107,12 +107,39 @@ fn plain(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn mailboxes(value: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let (mut name, mut address, mut quoted, mut angle) = (String::new(), None, false, false);
+    let mut chars = value.chars();
+    loop {
+        let next = chars.next();
+        match next {
+            Some('\\') if quoted => name.extend(chars.next()),
+            Some('"') if !angle => quoted = !quoted,
+            Some('<') if !quoted => (address, angle) = (Some(String::new()), true),
+            Some('>') if angle => angle = false,
+            Some(c) if quoted || angle || c != ',' => {
+                address.as_mut().filter(|_| angle).unwrap_or(&mut name).push(c);
+            }
+            _ => {
+                let shown = name.trim();
+                let at = address.as_deref().unwrap_or(shown).trim();
+                if at.find('@').is_some_and(|i| i > 0 && i < at.len() - 1)
+                    && !at.contains(char::is_whitespace)
+                {
+                    found.push((shown.to_owned(), at.to_lowercase()));
+                }
+                (name, address, quoted, angle) = (String::new(), None, false, false);
+                if next.is_none() {
+                    break found;
+                }
+            }
+        }
+    }
+}
+
 fn addresses(value: &str) -> Vec<String> {
-    value
-        .split(|char: char| char.is_whitespace() || "<>,\"".contains(char))
-        .filter(|part| part.find('@').is_some_and(|at| at > 0 && at < part.len() - 1))
-        .map(str::to_lowercase)
-        .collect()
+    mailboxes(value).into_iter().map(|(_, address)| address).collect()
 }
 
 fn no_reply(address: &str) -> bool {
@@ -138,8 +165,8 @@ fn to_mail(message: Message, me: &str) -> Result<Mail, GmailError> {
             .map_or("", |header| header.value.as_str())
     };
     let lower = |name: &str| header(name).to_lowercase();
-    let from = header("from");
-    let from_address = addresses(from).into_iter().next().unwrap_or_default();
+    let (from_name, from_address) =
+        mailboxes(header("from")).into_iter().next().unwrap_or_default();
     let to = addresses(header("to"));
     let cc = addresses(header("cc"));
     let own_domain =
@@ -175,7 +202,7 @@ fn to_mail(message: Message, me: &str) -> Result<Mail, GmailError> {
             .filter(|h| h.name.eq_ignore_ascii_case("to") || h.name.eq_ignore_ascii_case("cc"))
             .flat_map(|h| addresses(&h.value))
             .collect(),
-        from_name: from.split('<').next().unwrap_or_default().replace('"', "").trim().to_owned(),
+        from_name,
         to_me: if to.contains(&me) {
             ToMe::Direct
         } else if cc.contains(&me) {
