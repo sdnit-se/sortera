@@ -203,7 +203,12 @@ async fn a_display_name_written_as_an_address_is_never_taken_for_the_address() {
         from: r#""pilot@project.example" <>"#.into(),
         ..news()
     };
-    let url = Fake::new(vec![mail, empty]).serve().await;
+    let old_style = crate::fake::Fixture {
+        id: "old-style".into(),
+        from: "sender@old.example (Name, pilot@project.example)".into(),
+        ..news()
+    };
+    let url = Fake::new(vec![mail, empty, old_style]).serve().await;
     let rule = |key: &str, field: &str, text: &str| json!({"key":key,"name":key,"on":true,"action":"label","when":[{"field":field,"contains":text}]});
     let config = json!({"labels":[
         rule("pilot", "from", "pilot@project.example"),
@@ -225,4 +230,6 @@ async fn a_display_name_written_as_an_address_is_never_taken_for_the_address() {
     assert_eq!(own("n1"), ["other", "copy", "team"]);
     assert_eq!(row("empty-angle")["fromAddress"], "");
     assert!(own("empty-angle").is_empty());
+    assert_eq!(row("old-style")["fromAddress"], "sender@old.example");
+    assert!(own("old-style").is_empty());
 }

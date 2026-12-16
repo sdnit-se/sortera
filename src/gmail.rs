@@ -110,11 +110,15 @@ fn plain(text: &str) -> String {
 fn mailboxes(value: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     let (mut name, mut address, mut quoted, mut angle) = (String::new(), None, false, false);
+    let mut comment = 0;
     let mut chars = value.chars();
     loop {
         let next = chars.next();
         match next {
             Some('\\') if quoted => name.extend(chars.next()),
+            Some('(') if !quoted && !angle => comment += 1,
+            Some(')') if comment > 0 => comment -= 1,
+            Some(_) if comment > 0 => {}
             Some('"') if !angle => quoted = !quoted,
             Some('<') if !quoted => (address, angle) = (Some(String::new()), true),
             Some('>') if angle => angle = false,
@@ -130,6 +134,7 @@ fn mailboxes(value: &str) -> Vec<(String, String)> {
                     found.push((shown.to_owned(), at.to_lowercase()));
                 }
                 (name, address, quoted, angle) = (String::new(), None, false, false);
+                comment = 0;
                 if next.is_none() {
                     break found;
                 }
