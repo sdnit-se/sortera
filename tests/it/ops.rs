@@ -59,7 +59,7 @@ async fn an_agent_discovers_the_server_and_two_read_only_tools_with_typed_result
         assert_eq!(tool["outputSchema"]["type"], "object");
     }
     let preview = &tools[1]["outputSchema"];
-    assert!(preview.to_string().contains("messageId"));
+    assert!(preview.to_string().contains("skipsInbox"));
 }
 
 #[tokio::test]
@@ -69,15 +69,15 @@ async fn an_agent_reads_the_configuration_and_previews_a_change_without_touching
     let read = mcp(&base, "tools/call", json!({ "name": "config.get", "arguments": {} })).await;
     let mut config: Config = serde_json::from_value(read["structuredContent"].clone()).unwrap();
     assert_eq!(config, Config::default());
-    config.labels.retain(|label| label.key != "nyhetsbrev");
+    config.labels.iter_mut().find(|l| l.key == "nyhetsbrev").unwrap().on = false;
     let arguments = json!({ "limit": 65, "config": config });
     let tried =
         mcp(&base, "tools/call", json!({ "name": "preview", "arguments": arguments })).await;
     assert_ne!(tried["isError"], true, "{tried}");
     let mails = tried["structuredContent"]["mails"].as_array().unwrap();
     assert_eq!(mails.len(), 65);
-    let newsletter = mails.iter().find(|mail| mail["decision"]["messageId"] == "n1").unwrap();
-    assert_eq!(newsletter["decision"]["label"], Value::Null);
+    let newsletter = mails.iter().find(|mail| mail["id"] == "n1").unwrap();
+    assert_eq!(newsletter["labels"], json!([]));
     assert!(fake.calls.lock().unwrap().iter().all(|call| call.method == "GET"));
 }
 

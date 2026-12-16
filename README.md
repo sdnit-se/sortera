@@ -1,6 +1,6 @@
 # Sortera
 
-Sortera labels and tidies a person's Gmail with Cloudflare's decision model Clef. This slice previews a mailbox: it reads the latest mails' headers and Gmail's snippet, decides a label for each, and says what it would do. It cannot change Gmail and reads no mail body. Before a mail without bulk headers would move, it asks Gmail whether the reader has sent mail to that sender, and gets ids only. The source holds no call that could, and tests fail if one appears.
+Sortera previews how a person's Gmail would look with their own labels and Cloudflare's decision model Clef. A mail can have one built-in label and several personal labels. Sortera reads headers and Gmail's snippet. It cannot change Gmail or read a mail body. Tests guard both limits.
 
 It is written in Rust and is the small reference for Shebang's other Rust servers. The conventions are in `rust-architecture.md` and the product design in `mail-organizer-design.md`, both kept outside this repository for now.
 
@@ -19,11 +19,32 @@ mise run eval    # the fixture mails through the real Clef; prints the results t
 
 ### Review in Scope
 
-New configurations use labels only. To try archiving a category, set that label’s action to `skipInbox` in the preview configuration. The fixture evaluator explicitly enables this for newsletters and notifications so the archive protections are always exercised.
+Scope passes JSON on standard input and reads JSON on standard output. Sortera stores nothing. A `config` can be as small as `{"labels":[]}`. Here a reader changes the name of a built-in label and adds a project label.
 
-Scope runs `sortera review` for one preview. The parent sends the selected account address and its short-lived Google access token as JSON fields `account` and `accessToken` on standard input. The account must match the Gmail profile before any messages are listed. Standard output contains the eight labels and up to 200 preview rows. `canArchive` describes what is possible if the reader opts in. The review command cannot change Gmail.
+```json
+{
+  "model": "clef",
+  "labels": [
+    {"key": "nyhetsbrev", "name": "News", "on": true, "action": "skipInbox"},
+    {
+      "key": "juniper", "name": "Project Juniper", "on": true, "action": "label",
+      "when": [{"field": "to", "contains": "juniper@example.test"}],
+      "ask": "Our Project Juniper to replace the online store checkout and payment flow."
+    }
+  ]
+}
+```
 
-For a person who has turned on sorting, Scope can also pass a Gmail history ID as `since`. The command checks only new arrivals still in the inbox. It returns message IDs, suggested label keys and the next history ID. An expired history ID fails the request. Scope only advances the cursor after applying the decisions.
+- The model defaults to `clef`. The other choice is `clef-flash`. Omitted built-ins keep their default names and are on with action `label`. Use `on: false` to turn one off.
+- Keys are unique and match `^[a-z0-9-]{1,40}$`. A personal label with no rule and no description is accepted and matches nothing, so a caller can send settings a person is still writing. A built-in takes extra rules and keeps its built-in description.
+- Any `when` entry can match. Sortera trims the search text, ignores empty entries and looks for a case-insensitive substring in the sender's name or address (`from`), any To or Cc address (`to`), or the subject (`subject`).
+- For each enabled personal label without a rule match, Sortera asks Clef about its `ask` text in a separate request from the built-in questions. A score of at least 0.50 gives the label. Identical descriptions share an answer for that mail.
+
+**Read mail.** Give `sortera review` the selected `account`, its short-lived Google `accessToken` and optionally `config`. The account must match the Gmail profile before any messages are listed. The result has the applied `labels` (built-ins first), `unasked` keys and up to 200 `mails`. Each row includes an RFC 3339 date, all matching label keys, the decision and opaque `evidence`. Treat evidence as private mail data. It includes addresses, the snippet, sender facts and model answers.
+
+**Try a change.** Give `sortera decide` the new `config` and a `mails` array of just those evidence objects. It returns the same shape offline. A missing answer cannot give a label. Its key appears once in `unasked` if any mail needs that question. Add `"ask": true` to fill those gaps with only the Cloudflare settings, then keep the returned evidence for the next change. Answers follow the exact description through renames and rule changes. Model changes apply to new questions. Run a fresh review to replace the built-in answers.
+
+**Check arrivals.** Add a Gmail history ID as `since` to `review`. With the same settings, the result contains the next `historyId` and only new arrivals still in the inbox, each with `id`, `labels` and `skipsInbox`. An expired history ID fails the request. Scope only advances the cursor after applying the decisions.
 
 ## What is here
 
@@ -34,20 +55,20 @@ For a person who has turned on sorting, Scope can also pass a Gmail history ID a
 | `src/gmail.rs` | A read-only Gmail client, and what the headers say about a mail |
 | `src/clef.rs` | The state and the questions sent to Clef, and its answer |
 | `src/pace.rs` | Waits out a rate limit; stops at once on a used-up daily allowance |
-| `src/work.rs` | `preview()` |
+| `src/work.rs` | Reviews, arrivals and replay from evidence |
 | `src/ops.rs` | One definition per operation, served as MCP 2026-07-28 tools and as `POST /api/<name>` |
 | `src/api.rs` | The operations `config.get` and `preview`, and the refusal codes |
-| `src/main.rs` | Settings from the environment, then serve |
+| `src/main.rs` | The server and the `review` and `decide` commands |
 | `tests/it/` | One test binary. A local server fakes Gmail's, Clef's and Scope's wire formats |
-| `examples/eval.rs` | Measures Clef on 245 synthetic mails in seven sets |
+| `examples/eval.rs` | Measures Clef on 245 built-in examples and 40 personal-label examples |
 
-## How a mail gets its label
+## How a mail gets its labels
 
 1. **Headers and the CRM speak first.** They settle what they can, and the model is not asked about it.
    - The CRM says a sender is a customer, a prospect, a candidate or a colleague. A partner narrows the question to two answers.
-   - The reader's own sent mail says a sender is a correspondent. Only a mail that is about to move and has no bulk header is checked, with one Gmail search for one sent mail to that address, ids only. The fact is about the address, not the domain, so a company's newsletter still moves when the reader writes to people there.
+   - The reader's own sent mail says a sender is a correspondent. A review checks mail that the built-in model could move and that has no bulk header, even with archiving turned off, so later offline changes respect this protection. It does this with one Gmail search for one sent mail to that address, ids only. This check uses the exact address, so writing to one person at a company leaves its newsletter eligible.
    - `Auto-Submitted` or a no-reply address makes the sender a service. The mailbox's own domain makes them a colleague.
-   - A calendar file in the headers makes the mail a meeting, with no model call at all.
+   - A calendar file in the headers settles the built-in meeting label without a model call. Personal descriptions can still need one.
    - `List-Id`, `List-Unsubscribe` and `Precedence: bulk` mark bulk mail.
    - An `In-Reply-To` header protects a reply even when a service delivers it. On ordinary mail, Re: or Sv: also counts. A subject prefix alone is insufficient on automated mail.
    - A reply is a written answer, so "calendar message" is not offered for it. A known customer is not offered "inquiry", since both mean Kunder.
@@ -58,7 +79,7 @@ For a person who has turned on sorting, Scope can also pass a Gmail history ID a
    **"Must see it at once" is asked apart for the same reason.** A sign-in code, a security notice or a shared document is a notification, and a notification label moves mail. The question lists the kinds: a one-time code or a link to verify an address, a changed password, login, admin or security setting, an action required to keep a service working, a new document from an insurer, a bank or an authority, and new access to a shared document. The "does the reader need it" answer could not carry this: clef-flash gave sign-in codes 0.02 to 0.17, and clef gave a routine mention 0.88. Asked apart, mail of these kinds scored 0.63 and up on both models, and mail that may move scored 0.54 and down.
    **A direct ask has its own question.** A tool's notice that a named person mentioned the reader, gave them a task or asked for their review, or a system asking them to approve something, must stay. Activity from the same tools may move: summaries, digests, reminders, completed tasks, unread counts and comments that ask nothing. Put into "must see it at once", the ask lifted comments and reminders over that floor. So the "does the reader need it" question, used before only to prove a newsletter, now asks "is the reader asked personally to do something", with those kinds as its criteria. A pending invitation to join a workspace, a team, a shared space or a document is such an ask; an invitation someone else accepted is not. Direct asks score 0.85 and up, mail that may move 0.70 and down.
    **"Written for many" is the proof for a newsletter without bulk headers.** It used to be "nobody asks the reader for anything", but one person writing to the reader alone about their own product asks nothing either, and moved as a newsletter. Asked apart, newsletters that may move score 0.69 and up on clef and 0.85 and up on clef-flash, and such personal mails 0.49 and 0.72 and down.
-4. **A rule table gives the label.** Each rule matches on who and what, and the first match wins. The table is data in the configuration, so a mailbox or an agent can change it.
+4. **The first enabled built-in with a matching `when` rule wins, in settings order.** Otherwise Sortera uses the first match in this internal table. If that label is off, the mail gets no built-in label.
 
    | Who | What | Label |
    |---|---|---|
@@ -79,23 +100,23 @@ For a person who has turned on sorting, Scope can also pass a Gmail history ID a
    | any | pitch | Säljmail |
    | any | conversation | none |
 
-   **Mail from the mailbox's own domain gets a label, and never leaves the inbox by itself.** A newsletter or a notification from a colleague gets Nyhetsbrev or Aviseringar like any other. Everything else from a colleague gets no label. Whatever its label, mail from the own domain stays, held as `internal`. The first real mailbox had 19 of its 31 unsure mails from its own domain, all round or automated mail, so a label helps. But a colleague's mail is what a seller reads first, and the model cannot always tell a round mail from a colleague writing to them. A wrong label there is cheap to ignore. A wrong move is not.
-
-5. **A mail leaves the inbox only when all of this holds:**
-   - it is in the inbox, unstarred and its label is set to archive mail;
-   - the model does not say the reader must see it at once, or that the reader is asked personally to do something;
-   - it is not money, by a lower bar than the one for the label;
-   - neither the CRM nor the reader's sent mail knows the sender;
-   - it is not from the mailbox's own domain;
-   - it is not a reply;
-   - both the service and notification answers reach 0.70, or the newsletter answer reaches 0.50 and has a bulk signal or a “written for many” answer above its floor.
-
-**An answer below its floor is not used.** The floors sit beside the model choice in `Model::limits()`.
+5. **Add all matching personal labels** in settings order, even when the table gave no label.
+6. **A mail leaves the inbox only when every label votes to move it.** There must be at least one label, and each must have action `skipInbox`. A matching `when` rule is proof for that label. A description alone never is. A built-in chosen by the model needs the following proof.
+   - A notification needs both service and notification scores of at least 0.70. A newsletter needs a score of at least 0.50 and a bulk signal or a “written for many” answer above its floor.
+   - The sender must be outside the mailbox’s domain and unknown to the CRM. For mail without bulk headers, the sent-mail check must also find no correspondence.
+   - Even an explicit rule cannot move mail outside the inbox, starred mail, a reply, money paperwork, mail the reader must see at once or a personal request.
 
 ## What a decision says
 
-- `outcome` is `labelled` when a rule gave a label, `alone` when a rule says to leave the mail alone, and `undecided` when no rule matched because an answer fell below its floor. Private mail, a colleague's own mail and a conversation between people are left alone on purpose. Both `alone` and `undecided` mean no label, and the mail stays in the inbox.
-- `held` says why a mail with a moving label stays: `outside`, `starred`, `now`, `asked`, `money`, `known`, `internal`, `reply` or `unproven`, checked in that order. `known` means the CRM or the reader's sent mail knows the sender.
+- `outcome` is `labelled` when any label matched. With no labels it is `alone` if the table made a choice and `undecided` if the answers fell below its floors.
+- `why.who` and `why.what` are the answers the decision used, after its floors and after money and recruiting took precedence. Either is null when the model was not sure enough. Each label's entry in `why.by` says `kind` for the table, `rule` for a matching condition or `ask` for a description.
+- `canSkipInbox` is true for Nyhetsbrev, Aviseringar and labels with usable conditions. `skipsInbox` is the final decision for this mail. `held` explains what would keep it even if every label opted in. The reasons are `outside`, `starred`, `now`, `asked`, `money`, `reply`, `known`, `internal` and `unproven`. A label set to `label` can keep a mail with `held: null` in the inbox.
+
+## Personal labels and replay, 16 December 2026
+
+Run `mise run eval -- -- --sets own --fresh-answers` for the personal labels. Each of 40 invented Swedish and English mails was scored against four descriptions covering a project, company, topic and event. Of 160 pairs, 23 should match. At 0.50, clef got 159 right with one extra match. Clef-flash got 157 right with three extra matches. Neither missed a match. All the mistakes involved the company description. Raising the floor to 0.60 missed a match on each model. Confidence is limited because the same small set was used to choose the floor. Try close names and ambiguous projects before relying on a description.
+
+On the seven built-in sets, fresh clef answers gave the same labels and moves on all 245 mails as the earlier decision code. Both got 235 outcomes right with 3 undecided, 56 of 68 eligible moves and no wrong moves. The older table below predates the stricter reply and notification checks in 2a2f42a.
 
 ## Results, 11 December 2026
 
@@ -207,14 +228,14 @@ One run gave every answer. The floors were then set on those answers.
 3. **A separate yes/no question for assignments was tried and dropped.** It scored a call-off 0.97 and ordinary customer inquiries 0.82 to 0.93, so it could not tell them apart.
 4. **Sales pitch against newsletter is still one choice,** and so is a broker's request against a customer's when the CRM knows neither.
 5. **The calendar signal is not checked against real Gmail.** It reads `Content-Type`, `Content-Class` and `Sender`.
-6. **Labels described in free text are not built.** A label is a row in the rule table.
+6. **Personal descriptions have only a small tuning set.** A description can add a label but cannot prove that mail may leave the inbox.
 7. **"Must see it at once" is tuned on my own 43 mails.** Real codes and notices, in other languages or buried in longer text, may score lower. The next real preview should count `held: now` against the 19 known cases.
 8. **Some movable mail sits near the "must see it at once" floor of 0.30.** An expiring share link and a voicemail on clef scored 0.26 to 0.34 across wording changes; voicemail is now named as may-move. Kinds like these can land on both sides of the hold on real mail. Raising the floor to about 0.5 would clear them, but would also move any real code or security notice that scores between 0.3 and 0.5, so I left it.
 9. **"Asked personally" and "written for many" are tuned on my own mails, and "written for many" did not hold the real group mail.** It is true of a small project group; only the sent-mail fact held that. clef-flash keeps 0.08 between a personal product mail and its floor for "written for many". "Asked personally" has 0.15 between the lowest direct ask and the highest movable mail, with the floor nearer the movable side.
 
 ## Size, build and runtime
 
-| | Rust, this commit | TypeScript, before |
+| | Rust, earlier measurement | TypeScript, before |
 |---|---|---|
 | Source lines | 1,457 in 10 files | 498 in 5 files |
 | Test and tool lines | 1,337 | 631 |

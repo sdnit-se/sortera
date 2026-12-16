@@ -1,7 +1,20 @@
 use sortera::domain::{
-    Action, Config, Facts, Held, Mail, Model, Outcome, Rule, Seen, Sender, Signals, ToMe, What,
-    Who, decide, settle,
+    Action, Config, Decision, Evidence, Facts, Field, Held, Mail, Model, Outcome, Rule, Seen,
+    Sender, Signals, ToMe, What, Who, settle,
 };
+
+fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decision {
+    sortera::domain::decide(
+        config,
+        &Evidence {
+            mail: mail.clone(),
+            facts: facts.clone(),
+            model: config.model,
+            seen,
+            answers: Default::default(),
+        },
+    )
+}
 
 fn mail(signals: Signals) -> Mail {
     Mail {
@@ -10,6 +23,8 @@ fn mail(signals: Signals) -> Mail {
         from_name: "Avsändare".into(),
         from_address: "avsandare@example.se".into(),
         to_me: ToMe::Direct,
+        addresses: vec![],
+        received: "2026-12-09T13:02:00Z".into(),
         recipients: 1,
         subject: "Ämne".into(),
         date: "Wed, 9 Dec 2026 14:02:00 +0100".into(),
@@ -41,7 +56,10 @@ fn stranger() -> Facts {
 }
 
 fn label(who: Who, what: What) -> Option<String> {
-    decide(&Config::default(), &mail(Signals::default()), &stranger(), saw(who, what)).label
+    decide(&Config::default(), &mail(Signals::default()), &stranger(), saw(who, what))
+        .labels
+        .first()
+        .cloned()
 }
 
 fn outcome(
@@ -52,7 +70,13 @@ fn outcome(
 ) -> (Option<Action>, Option<Held>) {
     let mail = Mail { is_reply: reply, ..mail(signals) };
     let decision = decide(&Config::archive_preview(), &mail, facts, seen);
-    (decision.action, decision.held)
+    (
+        decision
+            .labels
+            .first()
+            .map(|_| if decision.skips_inbox { Action::SkipInbox } else { Action::Label }),
+        decision.held,
+    )
 }
 
 const BULK: Signals = Signals {
@@ -98,7 +122,8 @@ fn who_sent_a_mail_and_what_it_is_give_its_label() {
 fn an_answer_the_model_is_unsure_of_is_not_used() {
     let config = Config { model: Model::ClefFlash, ..Config::default() };
     let plain = mail(Signals::default());
-    let label = |config: &Config, seen| decide(config, &plain, &stranger(), seen).label;
+    let label =
+        |config: &Config, seen| decide(config, &plain, &stranger(), seen).labels.first().cloned();
     let unsure_who = Seen { p_who: 0.69, ..saw(Who::Customer, What::Pitch) };
     assert_eq!(label(&config, unsure_who).as_deref(), Some("saljmail"));
     let unsure_what = Seen { p_what: 0.49, ..saw(Who::Stranger, What::Meeting) };
@@ -148,7 +173,7 @@ fn bulk_mail_leaves_the_inbox_but_never_from_someone_the_crm_knows_or_in_a_reply
     );
     assert_eq!(
         outcome(BULK, &stranger(), saw(Who::Stranger, What::Pitch), false),
-        (Some(Action::Label), None)
+        (Some(Action::Label), Some(Held::Unproven))
     );
 }
 
@@ -198,7 +223,7 @@ fn a_clear_assignment_outranks_a_known_customer() {
     let label = |model, p_what| {
         let config = Config { model, ..Config::default() };
         let seen = Seen { p_who: 1.0, p_what, ..saw(Who::Customer, What::Assignment) };
-        decide(&config, &plain, &stranger(), seen).label
+        decide(&config, &plain, &stranger(), seen).labels.first().cloned()
     };
     assert_eq!(label(Model::ClefFlash, 0.87).as_deref(), Some("uppdrag"));
     assert_eq!(label(Model::ClefFlash, 0.86).as_deref(), Some("kunder"));
@@ -213,15 +238,16 @@ fn money_mail_is_ekonomi_whoever_sent_it_and_never_leaves_the_inbox() {
     for who in [Who::Customer, Who::Service, Who::Colleague, Who::Candidate] {
         let seen = Seen { money: 0.5, ..saw(who, What::Notification) };
         let decision = decide(&config, &automatic, &stranger(), seen);
-        assert_eq!(decision.label.as_deref(), Some("ekonomi"), "{who:?}");
-        assert_eq!(decision.action, Some(Action::Label));
+        assert_eq!(decision.labels.first().map(String::as_str), Some("ekonomi"), "{who:?}");
+        assert_eq!(decision.why.what, Some(What::Invoice), "the reason names what gave the label");
+        assert!(!decision.skips_inbox);
     }
     let perhaps_money = Seen { money: 0.3, ..saw(Who::Service, What::Notification) };
     let decision = decide(&config, &automatic, &stranger(), perhaps_money);
-    assert_eq!(decision.label.as_deref(), Some("aviseringar"));
-    assert_eq!((decision.action, decision.held), (Some(Action::Label), Some(Held::Money)));
+    assert_eq!(decision.labels.first().map(String::as_str), Some("aviseringar"));
+    assert_eq!((decision.skips_inbox, decision.held), (false, Some(Held::Money)));
     let not_money = Seen { money: 0.29, ..perhaps_money };
-    assert_eq!(decide(&config, &automatic, &stranger(), not_money).action, Some(Action::SkipInbox));
+    assert!(decide(&config, &automatic, &stranger(), not_money).skips_inbox);
 }
 
 #[test]
@@ -234,12 +260,13 @@ fn a_label_switched_off_or_a_changed_rule_changes_the_outcome() {
         .for_each(|label| label.on = false);
     let plain = mail(Signals::default());
     let customer = saw(Who::Customer, What::Conversation);
-    assert_eq!(decide(&config, &plain, &stranger(), customer).label, None);
+    assert_eq!(decide(&config, &plain, &stranger(), customer).labels.first().cloned(), None);
     let mut config = Config::default();
-    config
-        .rules
-        .insert(0, Rule { who: Some(Who::Customer), what: None, label: Some("uppdrag".into()) });
-    assert_eq!(decide(&config, &plain, &stranger(), customer).label.as_deref(), Some("uppdrag"));
+    config.labels[1].when.push(Rule { field: Field::Subject, contains: " ämNE ".into() });
+    assert_eq!(
+        decide(&config, &plain, &stranger(), customer).labels.first().map(String::as_str),
+        Some("uppdrag")
+    );
 }
 
 #[test]
@@ -278,11 +305,12 @@ fn mail_from_the_own_domain_gets_a_label_but_never_leaves_the_inbox_by_itself() 
         for (what, label) in [(What::Newsletter, "nyhetsbrev"), (What::Notification, "aviseringar")]
         {
             let decision = decide(&Config::archive_preview(), &own, &stranger(), saw(who, what));
-            assert_eq!(decision.label.as_deref(), Some(label), "{who:?} {what:?}");
             assert_eq!(
-                (decision.action, decision.held),
-                (Some(Action::Label), Some(Held::Internal))
+                decision.labels.first().map(String::as_str),
+                Some(label),
+                "{who:?} {what:?}"
             );
+            assert_eq!((decision.skips_inbox, decision.held), (false, Some(Held::Internal)));
         }
     }
 }
@@ -307,4 +335,44 @@ fn a_mail_left_alone_on_purpose_is_told_apart_from_one_that_could_not_be_decided
     ] {
         assert_eq!(decided(seen), Outcome::Undecided, "{:?} {:?}", seen.who, seen.what);
     }
+}
+
+#[test]
+fn a_personal_rule_proves_a_match_but_never_overrides_an_always_stays_reason() {
+    let config: Config = serde_json::from_value(serde_json::json!({"labels":[
+        {"key":"project","name":"Project","on":true,"action":"skipInbox",
+         "when":[{"field":"from","contains":" AVSÄNDARE "}]}
+    ]}))
+    .unwrap();
+    let known = Facts { sender: Sender::Customer, company: None };
+    let plain = mail(Signals { from_own_domain: true, ..Signals::default() });
+    let seen = saw(Who::Colleague, What::Conversation);
+    for (mail, answers, held) in [
+        (plain.clone(), seen, None),
+        (Mail { in_inbox: false, ..plain.clone() }, seen, Some(Held::Outside)),
+        (Mail { starred: true, ..plain.clone() }, seen, Some(Held::Starred)),
+        (Mail { is_reply: true, ..plain.clone() }, seen, Some(Held::Reply)),
+        (plain.clone(), Seen { now: 0.3, ..seen }, Some(Held::Now)),
+        (plain.clone(), Seen { needs_me: 0.75, ..seen }, Some(Held::Asked)),
+        (plain, Seen { money: 0.3, ..seen }, Some(Held::Money)),
+    ] {
+        let d = decide(&config, &mail, &known, answers);
+        assert_eq!(d.labels, ["project"]);
+        assert_eq!((d.skips_inbox, d.held), (held.is_none(), held));
+    }
+}
+
+#[test]
+fn a_bad_key_is_refused_and_a_label_still_being_written_matches_nothing() {
+    for key in ["", "UPPER", "two words", "a_b", &"x".repeat(41)] {
+        let label = serde_json::json!({"key":key, "name":"Name","on":true,"action":"label","ask":"About a trip"});
+        assert!(serde_json::from_value::<Config>(serde_json::json!({"labels":[label]})).is_err());
+    }
+    let label = serde_json::json!({"key":"trip","name":"Name","on":true,"action":"skipInbox","ask":"  ","when":[{"field":"subject","contains":" "}]});
+    let config: Config = serde_json::from_value(serde_json::json!({"labels":[label]})).unwrap();
+    let unfinished = config.labels.iter().find(|label| label.key == "trip").unwrap();
+    assert!(!unfinished.can_skip_inbox());
+    let decision =
+        decide(&config, &mail(Signals::default()), &stranger(), saw(Who::Customer, What::Inquiry));
+    assert_eq!(decision.labels, ["kunder"]);
 }
