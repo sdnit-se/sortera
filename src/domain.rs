@@ -187,8 +187,8 @@ pub struct Decision {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Why {
-    pub who: Who,
-    pub what: What,
+    pub who: Option<Who>,
+    pub what: Option<What>,
     pub by: std::collections::BTreeMap<String, By>,
 }
 
@@ -335,7 +335,7 @@ pub fn decide(config: &Config, evidence: &Evidence) -> Decision {
         None
     };
     let mut labels = Vec::new();
-    let mut why = Why { who: seen.who, what: seen.what, by: Default::default() };
+    let mut why = Why { who, what, by: Default::default() };
     let mut unanimous = true;
     let enabled = || config.labels.iter().filter(|l| l.on);
     let winner = enabled().find(|l| l.built_in().is_some() && l.matches(mail));

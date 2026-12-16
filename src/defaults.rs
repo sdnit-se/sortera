@@ -121,9 +121,6 @@ pub fn settings<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Label>
         }
         label.when.retain(|rule| !rule.contains.trim().is_empty());
         label.ask = label.ask.take().filter(|s| !s.trim().is_empty() && label.built_in().is_none());
-        if label.built_in().is_none() && label.when.is_empty() && label.ask.is_none() {
-            return Err(D::Error::custom("A personal label needs a rule or a description"));
-        }
     }
     labels.extend(Config::default().labels.into_iter().filter(|l| !keys.contains(&l.key)));
     labels.sort_by_key(|l| l.built_in().is_none());

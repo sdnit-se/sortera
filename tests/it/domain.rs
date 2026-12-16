@@ -239,6 +239,7 @@ fn money_mail_is_ekonomi_whoever_sent_it_and_never_leaves_the_inbox() {
         let seen = Seen { money: 0.5, ..saw(who, What::Notification) };
         let decision = decide(&config, &automatic, &stranger(), seen);
         assert_eq!(decision.labels.first().map(String::as_str), Some("ekonomi"), "{who:?}");
+        assert_eq!(decision.why.what, Some(What::Invoice), "the reason names what gave the label");
         assert!(!decision.skips_inbox);
     }
     let perhaps_money = Seen { money: 0.3, ..saw(Who::Service, What::Notification) };
@@ -362,11 +363,16 @@ fn a_personal_rule_proves_a_match_but_never_overrides_an_always_stays_reason() {
 }
 
 #[test]
-fn invalid_personal_labels_are_refused() {
+fn a_bad_key_is_refused_and_a_label_still_being_written_matches_nothing() {
     for key in ["", "UPPER", "two words", "a_b", &"x".repeat(41)] {
         let label = serde_json::json!({"key":key, "name":"Name","on":true,"action":"label","ask":"About a trip"});
         assert!(serde_json::from_value::<Config>(serde_json::json!({"labels":[label]})).is_err());
     }
-    let label = serde_json::json!({"key":"trip","name":"Name","on":true,"action":"label","ask":"  ","when":[{"field":"subject","contains":" "}]});
-    assert!(serde_json::from_value::<Config>(serde_json::json!({"labels":[label]})).is_err());
+    let label = serde_json::json!({"key":"trip","name":"Name","on":true,"action":"skipInbox","ask":"  ","when":[{"field":"subject","contains":" "}]});
+    let config: Config = serde_json::from_value(serde_json::json!({"labels":[label]})).unwrap();
+    let unfinished = config.labels.iter().find(|label| label.key == "trip").unwrap();
+    assert!(!unfinished.can_skip_inbox());
+    let decision =
+        decide(&config, &mail(Signals::default()), &stranger(), saw(Who::Customer, What::Inquiry));
+    assert_eq!(decision.labels, ["kunder"]);
 }

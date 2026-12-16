@@ -109,7 +109,7 @@ Scope passes JSON on standard input and reads JSON on standard output. Sortera s
 ## What a decision says
 
 - `outcome` is `labelled` when any label matched. With no labels it is `alone` if the table made a choice and `undecided` if the answers fell below its floors.
-- `why.who` and `why.what` give the underlying answers. Each label's entry in `why.by` says `kind` for the table, `rule` for a matching condition or `ask` for a description.
+- `why.who` and `why.what` are the answers the decision used, after its floors and after money and recruiting took precedence. Either is null when the model was not sure enough. Each label's entry in `why.by` says `kind` for the table, `rule` for a matching condition or `ask` for a description.
 - `canSkipInbox` is true for Nyhetsbrev, Aviseringar and labels with usable conditions. `skipsInbox` is the final decision for this mail. `held` explains what would keep it even if every label opted in. The reasons are `outside`, `starred`, `now`, `asked`, `money`, `reply`, `known`, `internal` and `unproven`. A label set to `label` can keep a mail with `held: null` in the inbox.
 
 ## Personal labels and replay, 16 December 2026
