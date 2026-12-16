@@ -70,13 +70,13 @@ const WHAT: [(&str, &str); 7] = [
 ];
 
 #[derive(Deserialize)]
-struct Envelope {
-    result: Option<Answered>,
+struct Envelope<T> {
+    result: Option<Answered<T>>,
 }
 
 #[derive(Deserialize)]
-struct Answered {
-    answers: Answers,
+struct Answered<T> {
+    answers: T,
     usage: Usage,
 }
 
@@ -215,20 +215,17 @@ pub fn request(model: Model, mail: &Mail, facts: &Facts, settled: Settled) -> Va
 }
 
 impl Clef {
-    pub async fn ask(
+    async fn send<T: serde::de::DeserializeOwned>(
         &self,
         model: Model,
-        mail: &Mail,
-        facts: &Facts,
-        settled: Settled,
-    ) -> Result<(Seen, u64), ClefError> {
+        body: Value,
+    ) -> Result<Answered<T>, ClefError> {
         let url = format!(
             "{}/accounts/{}/ai/run/@cf/cloudflare/{}",
             self.base,
             self.account,
             model.name()
         );
-        let body = request(model, mail, facts, settled);
         let post = || self.http.post(&url).bearer_auth(&self.token).json(&body);
         let used_up = |status: u16, body: &str| status == 429 && body.contains("\"code\":4006");
         let text = pace::send(self.pace, post, used_up).await.map_err(|stopped| match stopped {
@@ -237,10 +234,57 @@ impl Clef {
             Stopped::Status(429, _) => ClefError::RateLimited,
             Stopped::Status(status, _) => ClefError::Refused(status),
         })?;
-        let Answered { answers, usage } = serde_json::from_str::<Envelope>(&text)
+        serde_json::from_str::<Envelope<T>>(&text)
             .ok()
             .and_then(|envelope| envelope.result)
-            .ok_or(ClefError::Unreadable)?;
+            .ok_or(ClefError::Unreadable)
+    }
+
+    pub async fn descriptions(
+        &self,
+        model: Model,
+        mail: &Mail,
+        descriptions: &[&str],
+    ) -> Result<Vec<f64>, ClefError> {
+        let mut scores = Vec::new();
+        for group in descriptions.chunks(7) {
+            let questions: Map<_, _> = group.iter().enumerate().map(|(i, text)| {
+                (format!("label{i}"), json!({
+                    "type": "noul",
+                    "instructions": "Does this mail match the reader's description?",
+                    "criteria": {
+                        "true": text,
+                        "false": "The mail is about something else. Similar words or a passing mention alone are not enough."
+                    }
+                }))
+            }).collect();
+            let body = json!({
+                "model": model.name(),
+                "state": {
+                    "from": {"name": mail.from_name, "address": mail.from_address},
+                    "subject": mail.subject, "date": mail.date, "text": mail.snippet
+                },
+                "questions": questions
+            });
+            let result = self.send::<HashMap<String, Noul>>(model, body).await?;
+            for i in 0..group.len() {
+                scores.push(
+                    result.answers.get(&format!("label{i}")).ok_or(ClefError::Unreadable)?.noul,
+                );
+            }
+        }
+        Ok(scores)
+    }
+
+    pub async fn ask(
+        &self,
+        model: Model,
+        mail: &Mail,
+        facts: &Facts,
+        settled: Settled,
+    ) -> Result<(Seen, u64), ClefError> {
+        let body = request(model, mail, facts, settled);
+        let Answered { answers, usage } = self.send::<Answers>(model, body).await?;
         let (who, p_who) = match (settled.who, answers.who) {
             (Some(who), _) => (who, 1.0),
             (None, Some(answer)) => answer.top(),
