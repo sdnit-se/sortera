@@ -194,21 +194,20 @@ async fn review_can_show_a_small_first_batch() {
 async fn a_display_name_written_as_an_address_is_never_taken_for_the_address() {
     let mail = crate::fake::Fixture {
         from: r#""pilot@project.example" <other@project.example>"#.into(),
-        to: Some(format!(r#""Last, First" <first@team.example>, {ME}"#)),
+        to: Some(format!(
+            r#""Last, First" <first@team.example>, list@old.example (Team \(West), late@after.example, {ME}"#
+        )),
         cc: Some(r#""cc@posing.example" <real@copy.example>"#.into()),
         ..news()
     };
-    let empty = crate::fake::Fixture {
-        id: "empty-angle".into(),
-        from: r#""pilot@project.example" <>"#.into(),
-        ..news()
-    };
-    let old_style = crate::fake::Fixture {
-        id: "old-style".into(),
-        from: "sender@old.example (Name, pilot@project.example)".into(),
-        ..news()
-    };
-    let url = Fake::new(vec![mail, empty, old_style]).serve().await;
+    let from =
+        |id: &str, from: &str| crate::fake::Fixture { id: id.into(), from: from.into(), ..news() };
+    let others = [
+        from("empty-angle", r#""pilot@project.example" <>"#),
+        from("old-style", "sender@old.example (Name, pilot@project.example)"),
+        from("angle-comment", "Person <sender@old.example (pilot@project.example)>"),
+    ];
+    let url = Fake::new([vec![mail], others.to_vec()].concat()).serve().await;
     let rule = |key: &str, field: &str, text: &str| json!({"key":key,"name":key,"on":true,"action":"label","when":[{"field":field,"contains":text}]});
     let config = json!({"labels":[
         rule("pilot", "from", "pilot@project.example"),
@@ -216,6 +215,7 @@ async fn a_display_name_written_as_an_address_is_never_taken_for_the_address() {
         rule("posing", "to", "@posing.example"),
         rule("copy", "to", "@copy.example"),
         rule("team", "to", "first@team.example"),
+        rule("late", "to", "late@after.example"),
     ]});
     let input = json!({"account":ME,"accessToken":"fake","config":config});
     let review = run(&url, "review", input).await;
@@ -223,13 +223,17 @@ async fn a_display_name_written_as_an_address_is_never_taken_for_the_address() {
     let row = |id: &str| mails.iter().find(|mail| mail["id"] == id).unwrap();
     let own = |id: &str| -> Vec<&str> {
         let labels = row(id)["labels"].as_array().unwrap().iter().filter_map(|key| key.as_str());
-        labels.filter(|key| ["pilot", "other", "posing", "copy", "team"].contains(key)).collect()
+        let own = ["pilot", "other", "posing", "copy", "team", "late"];
+        labels.filter(|key| own.contains(key)).collect()
     };
     assert_eq!(row("n1")["fromAddress"], "other@project.example");
     assert_eq!(row("n1")["fromName"], "pilot@project.example");
-    assert_eq!(own("n1"), ["other", "copy", "team"]);
+    assert_eq!(own("n1"), ["other", "copy", "team", "late"]);
     assert_eq!(row("empty-angle")["fromAddress"], "");
+    assert_eq!(row("empty-angle")["fromName"], "pilot@project.example");
     assert!(own("empty-angle").is_empty());
-    assert_eq!(row("old-style")["fromAddress"], "sender@old.example");
-    assert!(own("old-style").is_empty());
+    for id in ["old-style", "angle-comment"] {
+        assert_eq!(row(id)["fromAddress"], "sender@old.example", "{id}");
+        assert!(own(id).is_empty(), "{id}");
+    }
 }

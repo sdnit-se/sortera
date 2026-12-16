@@ -115,8 +115,10 @@ fn mailboxes(value: &str) -> Vec<(String, String)> {
     loop {
         let next = chars.next();
         match next {
-            Some('\\') if quoted => name.extend(chars.next()),
-            Some('(') if !quoted && !angle => comment += 1,
+            Some('\\') if quoted || comment > 0 => {
+                name.extend(chars.next().filter(|_| quoted));
+            }
+            Some('(') if !quoted => comment += 1,
             Some(')') if comment > 0 => comment -= 1,
             Some(_) if comment > 0 => {}
             Some('"') if !angle => quoted = !quoted,
@@ -128,11 +130,10 @@ fn mailboxes(value: &str) -> Vec<(String, String)> {
             _ => {
                 let shown = name.trim();
                 let at = address.as_deref().unwrap_or(shown).trim();
-                if at.find('@').is_some_and(|i| i > 0 && i < at.len() - 1)
-                    && !at.contains(char::is_whitespace)
-                {
-                    found.push((shown.to_owned(), at.to_lowercase()));
-                }
+                let whole = at.find('@').is_some_and(|i| i > 0 && i < at.len() - 1)
+                    && !at.contains(char::is_whitespace);
+                let at = if whole { at.to_lowercase() } else { String::new() };
+                found.push((shown.to_owned(), at));
                 (name, address, quoted, angle) = (String::new(), None, false, false);
                 comment = 0;
                 if next.is_none() {
@@ -144,7 +145,7 @@ fn mailboxes(value: &str) -> Vec<(String, String)> {
 }
 
 fn addresses(value: &str) -> Vec<String> {
-    mailboxes(value).into_iter().map(|(_, address)| address).collect()
+    mailboxes(value).into_iter().map(|(_, at)| at).filter(|at| !at.is_empty()).collect()
 }
 
 fn no_reply(address: &str) -> bool {
