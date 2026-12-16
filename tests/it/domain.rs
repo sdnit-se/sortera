@@ -408,13 +408,19 @@ fn a_rule_that_starts_with_an_at_sign_matches_that_domain_and_nothing_longer() {
          "when":[{"field":"from","contains":"@Example.se"}]}
     ]}))
     .unwrap();
-    let from = |address: &str| {
-        let mail = Mail { from_address: address.into(), ..mail(Signals::default()) };
+    let labels = |name: &str, address: &str| {
+        let mail = Mail {
+            from_name: name.into(),
+            from_address: address.into(),
+            ..mail(Signals::default())
+        };
         decide(&config, &mail, &stranger(), saw(Who::Stranger, What::Conversation)).labels
     };
-    assert_eq!(from("anna@example.se"), ["project"]);
-    assert_eq!(from("anna@mail.example.se"), ["project"]);
+    assert_eq!(labels("Anna", "anna@example.se"), ["project"]);
+    assert_eq!(labels("Anna", "anna@mail.example.se"), ["project"]);
     for other in ["anna@example.se.evil.test", "anna@notexample.se", "example.se@evil.test"] {
-        assert!(from(other).is_empty(), "{other}");
+        assert!(labels("Anna", other).is_empty(), "{other}");
+        assert!(labels(other, other).is_empty(), "a header with only the address {other}");
     }
+    assert!(labels("anna@example.se", "anna@evil.test").is_empty(), "a name posing as an address");
 }
