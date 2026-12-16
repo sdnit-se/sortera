@@ -424,3 +424,25 @@ fn a_rule_that_starts_with_an_at_sign_matches_that_domain_and_nothing_longer() {
     }
     assert!(labels("anna@example.se", "anna@evil.test").is_empty(), "a name posing as an address");
 }
+
+#[test]
+fn a_rule_that_is_a_whole_address_matches_that_address_and_no_other() {
+    let config: Config = serde_json::from_value(serde_json::json!({"labels":[
+        {"key":"project","name":"Project","on":true,"action":"label",
+         "when":[{"field":"from","contains":" Anna@Example.se "}]}
+    ]}))
+    .unwrap();
+    let labels = |name: &str, address: &str| {
+        let mail = Mail {
+            from_name: name.into(),
+            from_address: address.into(),
+            ..mail(Signals::default())
+        };
+        decide(&config, &mail, &stranger(), saw(Who::Stranger, What::Conversation)).labels
+    };
+    assert_eq!(labels("Anna", "anna@example.se"), ["project"]);
+    for other in ["joanna@example.se", "anna@example.se.evil.test", "anna@mail.example.se"] {
+        assert!(labels("Anna", other).is_empty(), "{other}");
+    }
+    assert!(labels("anna@example.se", "anna@evil.test").is_empty(), "a name posing as the address");
+}
