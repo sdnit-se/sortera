@@ -143,3 +143,35 @@ async fn replay_uses_rules_and_only_asks_about_missing_descriptions() {
     assert_eq!(asked[1]["questions"].as_object().unwrap().len(), 1);
     assert_eq!(asked[1]["questions"]["label0"]["criteria"]["true"], "Reporting");
 }
+
+#[tokio::test]
+async fn review_preserves_both_positive_and_negative_answers_and_the_sent_mail_hold() {
+    let written = fixtures("people").into_iter().find(|f| f.written).unwrap();
+    let fake = Fake::new(vec![written]).script(|body| {
+        if body["questions"].get("what").is_some() {
+            return (200, answers(body, "vendor", "newsletter", [0.02; 3]));
+        }
+        (200, json!({"result":{"answers":{"label0":{"noul":0.8},"label1":{"noul":0.49}},"usage":{"input_tokens":10}}}))
+    });
+    let url = fake.clone().serve().await;
+    let mut config = json!({"labels":[
+        {"key":"nyhetsbrev","name":"News","on":false,"action":"skipInbox"},
+        {"key":"project","name":"Project","on":true,"action":"skipInbox","ask":"Launch news"},
+        {"key":"party","name":"Party","on":true,"action":"skipInbox","ask":"Launch party"}
+    ]});
+    let review =
+        run(&url, "review", json!({"account":ME,"accessToken":"fake","config":config})).await;
+    assert_eq!(review["mails"][0]["labels"], json!(["project"]));
+    assert_eq!(review["mails"][0]["skipsInbox"], false);
+    assert_eq!(review["mails"][0]["held"], "unproven");
+    assert_eq!(review["unasked"], json!([]));
+    let mails = json!([review["mails"][0]["evidence"]]);
+    assert_eq!(run(&url, "decide", json!({"config":config,"mails":mails})).await, review);
+    config["labels"][0]["on"] = json!(true);
+    config["labels"][1]["on"] = json!(false);
+    let replay = run(&url, "decide", json!({"config":config,"mails":mails,"ask":true})).await;
+    assert_eq!(replay["mails"][0]["labels"], json!(["nyhetsbrev"]));
+    assert_eq!(replay["mails"][0]["skipsInbox"], false);
+    assert_eq!(replay["mails"][0]["held"], "known");
+    assert_eq!(fake.asked.lock().unwrap().len(), 2);
+}
