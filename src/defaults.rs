@@ -78,8 +78,9 @@ impl Label {
             !text.is_empty()
                 && match rule.field {
                     Field::From => {
-                        mail.from_name.to_lowercase().contains(&text)
-                            || sent_by(&mail.from_address, &text)
+                        sent_by(&mail.from_address, &text)
+                            || !text.starts_with('@')
+                                && mail.from_name.to_lowercase().contains(&text)
                     }
                     Field::To => mail.addresses.iter().any(|a| sent_by(a, &text)),
                     Field::Subject => mail.subject.to_lowercase().contains(&text),
