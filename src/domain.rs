@@ -361,8 +361,13 @@ pub fn decide(config: &Config, evidence: &Evidence) -> Decision {
             }
         } else if label.matches(mail) {
             By::Rule
-        } else if label.ask.as_ref().and_then(|ask| answers.get(ask)).is_some_and(|p| *p >= 0.5) {
-            held = held.or(Some(Held::Unproven));
+        } else if let Some(answer) = label.ask.as_ref().map(|ask| answers.get(ask)) {
+            if answer.is_none_or(|p| *p >= 0.5) {
+                held = held.or(Some(Held::Unproven));
+            }
+            if answer.is_none_or(|p| *p < 0.5) {
+                continue;
+            }
             By::Ask
         } else {
             continue;
