@@ -175,3 +175,17 @@ async fn review_preserves_both_positive_and_negative_answers_and_the_sent_mail_h
     assert_eq!(replay["mails"][0]["held"], "known");
     assert_eq!(fake.asked.lock().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn review_can_show_a_small_first_batch() {
+    let fake = Fake::new(fixtures("first"));
+    let url = fake.serve().await;
+    let mut input = json!({"account":ME,"accessToken":"fake"});
+    for limit in [0, 201] {
+        input["limit"] = json!(limit);
+        assert!(!invoke(&url, "review", input.clone()).await.status.success());
+    }
+    input["limit"] = json!(1);
+    let first = run(&url, "review", input).await;
+    assert_eq!(first["mails"].as_array().unwrap().len(), 1);
+}
