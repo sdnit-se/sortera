@@ -1,0 +1,145 @@
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+use crate::fake::{Fake, ME, answers, fixtures};
+
+async fn invoke(url: &str, command: &'static str, input: Value) -> Output {
+    let url = url.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sortera"));
+        cmd.env_clear().arg(command);
+        if command == "review" {
+            cmd.env("GMAIL_API_URL", format!("{url}/gmail"));
+        }
+        if command == "review" || input["ask"] == true {
+            cmd.env("CLOUDFLARE_API_URL", format!("{url}/clef"))
+                .env("CLOUDFLARE_ACCOUNT_ID", "account")
+                .env("CLOUDFLARE_API_TOKEN", "fake");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{input}").unwrap();
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+async fn run(url: &str, command: &'static str, input: Value) -> Value {
+    let result = invoke(url, command, input).await;
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+fn news() -> crate::fake::Fixture {
+    fixtures("first").into_iter().find(|f| f.id == "n1").unwrap()
+}
+
+#[tokio::test]
+async fn review_checks_the_account_and_only_decides_new_inbox_arrivals_with_the_readers_settings() {
+    let mut archived = news();
+    archived.id = "archived".to_owned();
+    archived.labels = Some(vec![]);
+    let fake = Fake::new(vec![news(), archived]);
+    let url = fake.clone().serve().await;
+    let mut input = json!({"account":"another@example.test","accessToken":"fake"});
+    let other = invoke(&url, "review", input.clone()).await;
+    assert!(!other.status.success());
+    assert!(other.stdout.is_empty());
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    input["account"] = json!(ME);
+    let data = run(&url, "review", input.clone()).await;
+    let row = &data["mails"][0];
+    assert_eq!(row["labels"], json!(["nyhetsbrev"]));
+    assert_eq!(row["why"]["by"], json!({"nyhetsbrev":"kind"}));
+    assert_eq!(row["date"], "2026-12-09T13:02:00Z");
+    assert_eq!(row["skipsInbox"], false);
+    assert_eq!(row["held"], Value::Null);
+    assert_eq!(
+        data["labels"].as_array().unwrap().iter().filter(|l| l["canSkipInbox"] == true).count(),
+        2
+    );
+    input["since"] = json!("10");
+    input["config"] = json!({"labels":[
+        {"key":"project","name":"Project","on":true,"action":"skipInbox","when":[{"field":"from","contains":"@ITKANALEN.SE"}]},
+        {"key":"moten","name":"Meetings","on":true,"action":"skipInbox","when":[{"field":"subject","contains":"december"}]},
+        {"key":"kunder","name":"Customers","on":true,"action":"skipInbox","when":[{"field":"subject","contains":"december"}]}
+    ]});
+    assert_eq!(
+        run(&url, "review", input.clone()).await,
+        json!({"historyId":"20","mails":[{"id":"n1","labels":["moten","project"],"skipsInbox":true}]})
+    );
+    input["since"] = json!("2");
+    let expired = invoke(&url, "review", input).await;
+    assert!(!expired.status.success());
+    assert!(expired.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn replay_uses_rules_and_only_asks_about_missing_descriptions() {
+    let mut mail = news();
+    mail.to = Some(format!("{ME}, Team <group@example.test>"));
+    mail.cc = Some("Desk <desk@example.test>, Reports <reports@example.test>".into());
+    let fake = Fake::new(vec![mail]).script(|body| {
+        if body["questions"].get("what").is_some() {
+            return (200, answers(body, "vendor", "newsletter", [0.02; 3]));
+        }
+        (200, json!({"result":{"answers":{"label0":{"noul":0.5}},"usage":{"input_tokens":10}}}))
+    });
+    let url = fake.clone().serve().await;
+    let mut config = json!({"labels":[
+        {"key":"news-1","name":"Reports","on":true,"action":"skipInbox","ask":"Reporting",
+         "when":[{"field":"subject","contains":"  "},{"field":"to","contains":" REPORTS@ "}]},
+        {"key":"nyhetsbrev","name":"News","on":true,"action":"skipInbox"},
+        {"key":"group","name":"Group","on":true,"action":"skipInbox","when":[{"field":"to","contains":"group@"}]},
+        {"key":"trip","name":"Trip","on":false,"action":"label","ask":"Travel"}
+    ]});
+    let review =
+        run(&url, "review", json!({"account":ME,"accessToken":"fake","config":config})).await;
+    let row = &review["mails"][0];
+    assert_eq!(row["labels"], json!(["nyhetsbrev", "news-1", "group"]));
+    assert_eq!(row["why"]["by"], json!({"nyhetsbrev":"kind","news-1":"rule","group":"rule"}));
+    assert_eq!(row["skipsInbox"], true);
+    assert_eq!(
+        review["labels"][8],
+        json!({"key":"news-1","name":"Reports","on":true,"action":"skipInbox","own":true,"description":"Reporting","canSkipInbox":true})
+    );
+    assert_eq!(review["unasked"], json!([]));
+    let mails = json!([row["evidence"]]);
+    let offline = run(&url, "decide", json!({"config":config,"mails":mails})).await;
+    assert_eq!(review, offline);
+    config["labels"][2]["action"] = json!("label");
+    let stay = run(&url, "decide", json!({"config":config,"mails":mails})).await;
+    assert_eq!(stay["mails"][0]["skipsInbox"], false);
+    assert_eq!(stay["mails"][0]["held"], Value::Null);
+    config["labels"][2]["action"] = json!("skipInbox");
+    config["labels"][0]["when"] = json!([]);
+    let pending = run(&url, "decide", json!({"config":config,"mails":mails})).await;
+    assert_eq!(pending["unasked"], json!(["news-1"]));
+    assert_eq!(pending["mails"][0]["labels"], json!(["nyhetsbrev", "group"]));
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+    let answered = run(&url, "decide", json!({"config":config,"mails":mails,"ask":true})).await;
+    assert_eq!(answered["labels"][8]["canSkipInbox"], false);
+    assert_eq!(answered["unasked"], json!([]));
+    assert_eq!(answered["mails"][0]["why"]["by"]["news-1"], "ask");
+    assert_eq!(answered["mails"][0]["held"], "unproven");
+    assert_eq!(answered["mails"][0]["skipsInbox"], false);
+    let updated = json!([answered["mails"][0]["evidence"]]);
+    assert_eq!(
+        run(&url, "decide", json!({"config":config,"mails":updated,"ask":true})).await,
+        answered
+    );
+    config["labels"][0]["ask"] = json!("A different question");
+    let changed = run(&url, "decide", json!({"config":config,"mails":updated})).await;
+    assert_eq!(changed["unasked"], json!(["news-1"]));
+    let asked = fake.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["questions"].as_object().unwrap().len(), 1);
+    assert_eq!(asked[1]["questions"]["label0"]["criteria"]["true"], "Reporting");
+}

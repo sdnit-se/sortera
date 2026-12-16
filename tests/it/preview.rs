@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use sortera::clef::ClefError;
-use sortera::domain::{Action, Config, Held, Model};
+use sortera::domain::{Config, Held, Model};
 use sortera::work::{Failure, Previewed, preview};
 
 use crate::fake::{Fake, answers, fixtures, mailbox, own};
@@ -15,7 +15,7 @@ fn only(id: &str) -> Fake {
 }
 
 fn find<'a>(mails: &'a [Previewed], id: &str) -> &'a Previewed {
-    mails.iter().find(|mail| mail.decision.message_id == id).unwrap()
+    mails.iter().find(|mail| mail.id == id).unwrap()
 }
 
 #[tokio::test]
@@ -26,7 +26,7 @@ async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail
         .collect();
     let fake = Fake::new(all);
     let mails = run(&fake, &Config::default()).await.unwrap();
-    let labels: Vec<_> = mails.iter().map(|mail| mail.decision.label.clone()).collect();
+    let labels: Vec<_> = mails.iter().map(|mail| mail.decision.labels.first().cloned()).collect();
     let expected: Vec<_> = fake.fixtures.iter().map(|fixture| fixture.expect.clone()).collect();
     assert_eq!(labels, expected);
     let calls = fake.calls.lock().unwrap();
@@ -34,8 +34,8 @@ async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail
         .iter()
         .filter(|call| call.search.as_deref().is_some_and(|q| q.starts_with("in:sent to:")))
         .count();
-    assert_eq!(sent, 0);
-    assert!(mails.iter().all(|mail| !mail.decision.action.is_some_and(Action::moves)));
+    assert!(sent > 0);
+    assert!(mails.iter().all(|mail| !mail.decision.skips_inbox));
     assert_eq!(calls.len(), 2 + fake.fixtures.len() + sent);
     assert!(calls.iter().all(|call| call.method == "GET"));
     assert!(calls.iter().all(|call| matches!(call.format.as_deref(), None | Some("metadata"))));
@@ -44,10 +44,10 @@ async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail
 #[tokio::test]
 async fn a_newsletter_leaves_the_inbox_but_never_one_from_a_customer() {
     let mails = run(&Fake::new(fixtures("first")), &Config::archive_preview()).await.unwrap();
-    assert_eq!(find(&mails, "n1").decision.action, Some(Action::SkipInbox));
+    assert!(find(&mails, "n1").decision.skips_inbox);
     let from_customer = &find(&mails, "n6").decision;
-    assert_eq!(from_customer.label.as_deref(), Some("nyhetsbrev"));
-    assert_eq!(from_customer.action, Some(Action::Label));
+    assert_eq!(from_customer.labels, ["nyhetsbrev"]);
+    assert!(!from_customer.skips_inbox);
     assert_eq!(from_customer.held, Some(Held::Known));
     assert_eq!(find(&mails, "a8").decision.held, Some(Held::Known));
 }
@@ -58,10 +58,11 @@ async fn mail_the_reader_must_see_now_or_from_the_own_domain_never_leaves_the_in
     let mails = run(&fake, &Config::archive_preview()).await.unwrap();
     for (fixture, mail) in fake.fixtures.iter().zip(&mails) {
         let decision = &mail.decision;
-        let moved = decision.action.is_some_and(Action::moves);
+        let moved = decision.skips_inbox;
         assert_eq!(moved, !fixture.stays && fixture.expect.is_some(), "{}", fixture.id);
         let held = match (fixture.stays, own(fixture)) {
-            (true, true) if decision.label.is_some() => Some(Held::Internal),
+            (_, _) if fixture.expect.is_none() => Some(Held::Asked),
+            (true, true) => Some(Held::Internal),
             (true, false) => Some(Held::Now),
             _ => None,
         };
@@ -136,7 +137,7 @@ async fn a_calendar_invite_is_a_meeting_without_asking_the_model() {
     invite.headers.insert("Content-Type".into(), "text/calendar; method=REQUEST".into());
     let fake = Fake::new(vec![invite]);
     let mails = run(&fake, &Config::default()).await.unwrap();
-    assert_eq!(mails[0].decision.label.as_deref(), Some("moten"));
+    assert_eq!(mails[0].decision.labels.first().map(String::as_str), Some("moten"));
     assert_eq!(mails[0].tokens, 0);
     assert!(fake.asked.lock().unwrap().is_empty());
 }
@@ -179,7 +180,7 @@ async fn a_rate_limit_is_waited_out_and_the_mail_still_gets_its_answer() {
         }
     });
     let mails = run(&fake, &Config::default()).await.unwrap();
-    assert_eq!(mails[0].decision.label.as_deref(), Some("kunder"));
+    assert_eq!(mails[0].decision.labels.first().map(String::as_str), Some("kunder"));
     assert_eq!(fake.asked.lock().unwrap().len(), 2);
 }
 
@@ -199,8 +200,8 @@ async fn money_mail_from_a_customer_is_ekonomi_and_stays_in_the_inbox() {
     let mails = run(&fake, &Config::default()).await.unwrap();
     for id in ["g01", "g02", "g07"] {
         let decision = &find(&mails, id).decision;
-        assert_eq!(decision.label.as_deref(), Some("ekonomi"), "{id}");
-        assert_eq!(decision.action, Some(Action::Label), "{id}");
+        assert_eq!(decision.labels.first().map(String::as_str), Some("ekonomi"), "{id}");
+        assert!(!decision.skips_inbox, "{id}");
     }
 }
 
@@ -231,7 +232,7 @@ async fn gmail_thread_and_inbox_facts_outweigh_an_automated_sender() {
         [(reply, Held::Reply), (starred, Held::Starred), (archived, Held::Outside)]
     {
         assert_eq!(mails[index].decision.held, Some(reason));
-        assert_eq!(mails[index].decision.action, Some(Action::Label));
+        assert!(!mails[index].decision.skips_inbox);
     }
     assert!(!mails[archived].in_inbox);
 }
@@ -240,8 +241,8 @@ async fn gmail_thread_and_inbox_facts_outweigh_an_automated_sender() {
 async fn an_automatic_mail_with_a_reply_subject_is_not_a_reply() {
     let fake = Fake::new(fixtures("classes"));
     let mails = run(&fake, &Config::archive_preview()).await.unwrap();
-    assert_eq!(find(&mails, "r01").decision.action, Some(Action::SkipInbox));
-    assert_eq!(find(&mails, "r12").decision.action, Some(Action::SkipInbox));
+    assert!(find(&mails, "r01").decision.skips_inbox);
+    assert!(find(&mails, "r12").decision.skips_inbox);
     let asked = fake.asked.lock().unwrap();
     let state = |subject: &str| -> Value {
         asked.iter().find(|body| body["state"]["subject"] == subject).unwrap()["state"].clone()
@@ -271,65 +272,9 @@ async fn mail_from_an_address_the_reader_wrote_to_never_leaves_the_inbox() {
     let fake = Fake::new(fixtures("people"));
     let mails = run(&fake, &Config::archive_preview()).await.unwrap();
     for (fixture, mail) in fake.fixtures.iter().zip(&mails).filter(|(it, _)| it.written) {
-        assert_eq!(mail.decision.label, fixture.expect, "{}", fixture.id);
+        assert_eq!(mail.decision.labels.first(), fixture.expect.as_ref(), "{}", fixture.id);
         assert_eq!(mail.decision.held, Some(Held::Known), "{}", fixture.id);
     }
-    let stranger = mails.iter().find(|mail| mail.decision.message_id == "s03").unwrap();
-    assert_eq!(stranger.decision.action, Some(Action::SkipInbox));
-}
-
-#[tokio::test]
-async fn the_scope_review_is_bound_to_the_selected_account_before_reading_any_mail() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let mut news = only("n1").fixtures.to_vec();
-    let mut archived = news[0].clone();
-    archived.id = "archived".to_owned();
-    archived.labels = Some(vec![]);
-    news.push(archived);
-    let fake = Fake::new(news);
-    let url = fake.clone().serve().await;
-    let review = |account: &'static str, since: Option<&'static str>| {
-        let url = url.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_sortera"))
-                .env_clear()
-                .arg("review")
-                .env("GMAIL_API_URL", format!("{url}/gmail"))
-                .env("CLOUDFLARE_API_URL", format!("{url}/clef"))
-                .env("CLOUDFLARE_ACCOUNT_ID", "account")
-                .env("CLOUDFLARE_API_TOKEN", "fake")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let input = json!({ "account": account, "accessToken": "fake", "since": since });
-            write!(child.stdin.take().unwrap(), "{input}").unwrap();
-            child.wait_with_output().unwrap()
-        })
-    };
-    let other = review("another@example.test", None).await.unwrap();
-    assert!(!other.status.success());
-    assert!(other.stdout.is_empty());
-    assert_eq!(fake.calls.lock().unwrap().len(), 1);
-    let own = review(crate::fake::ME, None).await.unwrap();
-    assert!(own.status.success());
-    let data: Value = serde_json::from_slice(&own.stdout).unwrap();
-    assert_eq!(data["mails"][0]["label"], "nyhetsbrev");
-    assert_eq!(data["mails"][0]["canArchive"], true);
-    assert_eq!(
-        data["labels"].as_array().unwrap().iter().filter(|l| l["canArchive"] == true).count(),
-        2
-    );
-    let updates = review(crate::fake::ME, Some("10")).await.unwrap();
-    assert!(updates.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&updates.stdout).unwrap(),
-        json!({"historyId": "20", "mails": [{"id":"n1","label":"nyhetsbrev"}]}),
-    );
-    let expired = review(crate::fake::ME, Some("2")).await.unwrap();
-    assert!(!expired.status.success());
-    assert!(expired.stdout.is_empty());
+    let stranger = mails.iter().find(|mail| mail.id == "s03").unwrap();
+    assert!(stranger.decision.skips_inbox);
 }

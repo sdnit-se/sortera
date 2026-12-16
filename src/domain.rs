@@ -1,4 +1,4 @@
-use schemars::JsonSchema;
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 pub enum Action {
     Label,
     SkipInbox,
-    SkipInboxRead,
-    Star,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -49,27 +47,34 @@ pub enum What {
 pub struct Label {
     pub key: String,
     pub name: String,
-    pub description: String,
     pub action: Action,
     pub on: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Rule {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub who: Option<Who>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub what: Option<What>,
-    pub label: Option<String>,
+    pub field: Field,
+    pub contains: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    From,
+    To,
+    Subject,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Config {
     #[serde(default)]
     pub model: Model,
+    #[serde(deserialize_with = "crate::defaults::settings")]
     pub labels: Vec<Label>,
-    #[serde(default = "crate::defaults::rules")]
-    pub rules: Vec<Rule>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -92,7 +97,7 @@ pub struct Facts {
     pub company: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Signals {
     pub list: bool,
     pub automated: bool,
@@ -101,7 +106,7 @@ pub struct Signals {
     pub from_own_domain: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ToMe {
     Direct,
@@ -109,14 +114,16 @@ pub enum ToMe {
     List,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Mail {
     pub id: String,
     pub thread_id: String,
     pub from_name: String,
     pub from_address: String,
     pub to_me: ToMe,
+    pub addresses: Vec<String>,
     pub recipients: usize,
+    pub received: String,
     pub subject: String,
     pub date: String,
     pub is_reply: bool,
@@ -127,7 +134,7 @@ pub struct Mail {
     pub snippet: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Seen {
     pub who: Who,
     pub p_who: f64,
@@ -171,21 +178,35 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Decision {
-    pub message_id: String,
-    pub thread_id: String,
-    pub who: Who,
-    pub p_who: f64,
-    pub what: What,
-    pub p_what: f64,
-    pub needs_me: f64,
-    pub now: f64,
-    pub money: f64,
-    pub recruiting: f64,
-    pub many: f64,
+    pub labels: Vec<String>,
     pub outcome: Outcome,
-    pub label: Option<String>,
-    pub action: Option<Action>,
+    pub skips_inbox: bool,
     pub held: Option<Held>,
+    pub why: Why,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Why {
+    pub who: Who,
+    pub what: What,
+    pub by: std::collections::BTreeMap<String, By>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum By {
+    Kind,
+    Rule,
+    Ask,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Evidence {
+    pub mail: Mail,
+    pub facts: Facts,
+    pub model: Model,
+    pub seen: Seen,
+    pub answers: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -253,8 +274,8 @@ impl Signals {
 }
 
 impl Action {
-    pub const fn moves(self) -> bool {
-        matches!(self, Self::SkipInbox | Self::SkipInboxRead)
+    pub fn moves(self) -> bool {
+        self == Self::SkipInbox
     }
 }
 
@@ -270,8 +291,9 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
     Settled { who, what: mail.signals.calendar.then_some(What::Meeting) }
 }
 
-pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decision {
-    let limits = config.model.limits();
+pub fn decide(config: &Config, evidence: &Evidence) -> Decision {
+    let Evidence { mail, facts, model, seen, answers } = evidence;
+    let limits = model.limits();
     let who = (seen.p_who >= limits.confident).then_some(seen.who);
     let bulk = mail.signals.bulk();
     let backed = match seen.what {
@@ -291,64 +313,71 @@ pub fn decide(config: &Config, mail: &Mail, facts: &Facts, seen: Seen) -> Decisi
         };
         (seen.p_what >= floor).then_some(seen.what)
     };
-    let rule = config.rules.iter().find(|rule| {
-        rule.who.is_none_or(|wanted| Some(wanted) == who)
-            && rule.what.is_none_or(|wanted| Some(wanted) == what)
-    });
-    let label = rule
-        .and_then(|rule| rule.label.as_deref())
-        .and_then(|key| config.labels.iter().find(|label| label.on && label.key == key));
-    let outcome = match (rule, label) {
-        (_, Some(_)) => Outcome::Labelled,
-        (Some(_), None) => Outcome::Alone,
-        (None, None) => Outcome::Undecided,
-    };
+    let kind = crate::defaults::kind(who, what);
     let proven = match what {
         Some(What::Notification) => who == Some(Who::Service) && seen.p_what >= limits.confident,
         Some(What::Newsletter) => (bulk || backed) && seen.p_what >= limits.what,
         _ => false,
     };
-    let held = match label {
-        Some(label) if label.action.moves() => {
-            if !mail.in_inbox {
-                Some(Held::Outside)
-            } else if mail.starred {
-                Some(Held::Starred)
-            } else if seen.now >= limits.now {
-                Some(Held::Now)
-            } else if seen.needs_me >= limits.asked {
-                Some(Held::Asked)
-            } else if seen.money >= limits.money_holds {
-                Some(Held::Money)
-            } else if facts.sender != Sender::Unknown {
-                Some(Held::Known)
-            } else if mail.signals.from_own_domain {
-                Some(Held::Internal)
-            } else if mail.is_reply {
-                Some(Held::Reply)
-            } else if !proven {
-                Some(Held::Unproven)
-            } else {
-                None
-            }
-        }
-        _ => None,
+    let mut held = if !mail.in_inbox {
+        Some(Held::Outside)
+    } else if mail.starred {
+        Some(Held::Starred)
+    } else if seen.now >= limits.now {
+        Some(Held::Now)
+    } else if seen.needs_me >= limits.asked {
+        Some(Held::Asked)
+    } else if seen.money >= limits.money_holds || seen.what == What::Invoice {
+        Some(Held::Money)
+    } else if mail.is_reply {
+        Some(Held::Reply)
+    } else {
+        None
     };
-    Decision {
-        message_id: mail.id.clone(),
-        thread_id: mail.thread_id.clone(),
-        who: seen.who,
-        p_who: seen.p_who,
-        what: seen.what,
-        p_what: seen.p_what,
-        needs_me: seen.needs_me,
-        now: seen.now,
-        money: seen.money,
-        recruiting: seen.recruiting,
-        many: seen.many,
-        outcome,
-        label: label.map(|label| label.key.clone()),
-        action: label.map(|label| if held.is_some() { Action::Label } else { label.action }),
-        held,
+    let mut labels = Vec::new();
+    let mut why = Why { who: seen.who, what: seen.what, by: Default::default() };
+    let mut unanimous = true;
+    let enabled = || config.labels.iter().filter(|l| l.on);
+    let winner = enabled().find(|l| l.built_in().is_some() && l.matches(mail));
+    for label in enabled() {
+        let by = if label.built_in().is_some() {
+            if let Some(first) = winner {
+                if first.key != label.key {
+                    continue;
+                }
+                By::Rule
+            } else {
+                if kind.flatten() != Some(&label.key) {
+                    continue;
+                }
+                held = held.or(if facts.sender != Sender::Unknown {
+                    Some(Held::Known)
+                } else if mail.signals.from_own_domain {
+                    Some(Held::Internal)
+                } else {
+                    (!proven).then_some(Held::Unproven)
+                });
+                By::Kind
+            }
+        } else if label.matches(mail) {
+            By::Rule
+        } else if label.ask.as_ref().and_then(|ask| answers.get(ask)).is_some_and(|p| *p >= 0.5) {
+            held = held.or(Some(Held::Unproven));
+            By::Ask
+        } else {
+            continue;
+        };
+        labels.push(label.key.clone());
+        why.by.insert(label.key.clone(), by);
+        unanimous &= label.action.moves();
     }
+    let outcome = if !labels.is_empty() {
+        Outcome::Labelled
+    } else if kind.is_some() {
+        Outcome::Alone
+    } else {
+        Outcome::Undecided
+    };
+    let skips_inbox = !labels.is_empty() && unanimous && held.is_none();
+    Decision { labels, outcome, skips_inbox, held, why }
 }

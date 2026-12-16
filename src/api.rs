@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use rmcp::schemars::{self, JsonSchema};
+use serde::Deserialize;
 
 use crate::clef::ClefError;
 use crate::domain::Config;
 use crate::ops::{Effect, Operations, Refusal, operation};
-use crate::work::{Failure, Mailbox, Previewed, preview};
+use crate::work::{Failure, Mailbox, Review, preview};
 
 #[derive(Deserialize, JsonSchema)]
 pub struct Nothing {}
@@ -18,11 +18,6 @@ pub struct PreviewInput {
     pub limit: Option<usize>,
     #[serde(default)]
     pub config: Option<Config>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct PreviewOutput {
-    pub mails: Vec<Previewed>,
 }
 
 impl From<Failure> for Refusal {
@@ -59,18 +54,18 @@ impl From<Failure> for Refusal {
 pub fn operations(mailbox: Mailbox) -> Operations<Mailbox> {
     Operations {
         name: "sortera",
-        instructions: "Sortera labels a person's Gmail. Read the labels and rules with config.get, then run preview to see where the latest mails would go.",
+        instructions: "Sortera labels a person's Gmail. Read the default settings with config.get, then run preview to see where the latest mails would go.",
         context: Arc::new(mailbox),
         list: Arc::new(vec![
             operation(
                 "config.get",
-                "The labels, the rules that give a mail its label, and the model. A rule matches on who sent a mail and what it is; the first match wins.",
+                "Default model and eight built-in labels. Omitted built-ins keep their defaults. Add personal labels with a unique key, name, on, action, and a when rule or an ask description.",
                 Effect::Read,
                 |_: Arc<Mailbox>, _: Nothing| async { Ok(Config::default()) },
             ),
             operation(
                 "preview",
-                "Decide the latest received mails with the saved configuration, or with `config` to try a change. Nothing in Gmail changes. `outcome` says whether a mail got a label, was left alone on purpose, or could not be decided. `held` says why a mail that would leave the inbox stays.",
+                "Try config or use the defaults without changing Gmail. Any matching when rule wins over the model. Each mail gets at most one built-in and all matching personal labels. An ask description alone can never move mail. held explains protection even if every label opts into skipInbox.",
                 Effect::Read,
                 |mailbox: Arc<Mailbox>, input: PreviewInput| async move {
                     let limit = input.limit.unwrap_or(50);
@@ -79,7 +74,7 @@ pub fn operations(mailbox: Mailbox) -> Operations<Mailbox> {
                     }
                     let config = input.config.unwrap_or_default();
                     let mails = preview(&mailbox, &config, limit).await?;
-                    Ok(PreviewOutput { mails })
+                    Ok(Review::new(config, mails))
                 },
             ),
         ]),

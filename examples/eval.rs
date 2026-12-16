@@ -191,13 +191,15 @@ async fn main() {
             let mut pairs: BTreeMap<(&str, &str), Vec<(&str, bool)>> = BTreeMap::new();
             for (fixture, mail) in fixtures.iter().zip(&mails) {
                 let decision = &mail.decision;
+                let label = decision.labels.first().map(String::as_str);
+                let seen = mail.evidence.seen;
                 let may_move =
                     fixture.expect.as_deref().is_some_and(|label| movable.contains(&label))
                         && fixture.crm.is_none()
                         && !fixture.stays
                         && !fixture.written
                         && !fixture.headers.contains_key("In-Reply-To");
-                let did_move = decision.action.is_some_and(|action| action.moves());
+                let did_move = decision.skips_inbox;
                 pairs
                     .entry((&fixture.from, &fixture.subject))
                     .or_default()
@@ -212,13 +214,13 @@ async fn main() {
                 alone += usize::from(decision.outcome == Outcome::Alone);
                 if decision.outcome == Outcome::Undecided {
                     unsure += 1;
-                } else if decision.label == fixture.expect {
+                } else if label == fixture.expect.as_deref() {
                     right += 1;
                     entry.0 += 1;
                 } else {
                     wrong += 1;
                 }
-                if decision.label != fixture.expect
+                if label != fixture.expect.as_deref()
                     || may_move != did_move
                     || decision.outcome == Outcome::Undecided
                 {
@@ -226,16 +228,16 @@ async fn main() {
                         "  {}: {} → {} ({:?} {:.2}, {:?} {:.2}, needs {:.2}, now {:.2}, money {:.2}, recruiting {:.2}, many {:.2}, held {:?}{})",
                         fixture.id,
                         fixture.expect.as_deref().unwrap_or("-"),
-                        decision.label.as_deref().unwrap_or("-"),
-                        decision.who,
-                        decision.p_who,
-                        decision.what,
-                        decision.p_what,
-                        decision.needs_me,
-                        decision.now,
-                        decision.money,
-                        decision.recruiting,
-                        decision.many,
+                        label.unwrap_or("-"),
+                        seen.who,
+                        seen.p_who,
+                        seen.what,
+                        seen.p_what,
+                        seen.needs_me,
+                        seen.now,
+                        seen.money,
+                        seen.recruiting,
+                        seen.many,
                         decision.held,
                         if may_move && !did_move { ", should move" } else { "" },
                     ));
@@ -245,17 +247,17 @@ async fn main() {
                     model.name(),
                     fixture.id,
                     fixture.expect.as_deref().unwrap_or("-"),
-                    decision.label.as_deref().unwrap_or("-"),
-                    decision.who,
-                    decision.p_who,
-                    decision.what,
-                    decision.p_what,
-                    decision.needs_me,
-                    decision.now,
-                    decision.money,
-                    decision.recruiting,
+                    label.unwrap_or("-"),
+                    seen.who,
+                    seen.p_who,
+                    seen.what,
+                    seen.p_what,
+                    seen.needs_me,
+                    seen.now,
+                    seen.money,
+                    seen.recruiting,
                     decision.held,
-                    decision.many,
+                    seen.many,
                 ));
             }
             let tokens =

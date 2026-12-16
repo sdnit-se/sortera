@@ -1,14 +1,14 @@
 use std::process::ExitCode;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sortera::api::operations;
 use sortera::clef::{CLOUDFLARE, Clef};
-use sortera::domain::{Action, Config};
+use sortera::domain::{Config, Evidence};
 use sortera::gmail::{GOOGLE, Gmail};
 use sortera::ops::Refusal;
 use sortera::pace::Pace;
-use sortera::work::{Crm, Mailbox, arrivals, preview};
+use sortera::work::{Crm, Mailbox, Review, arrivals, preview, replay};
 use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -28,6 +28,16 @@ fn secret(name: &str) -> Result<String, String> {
     }
 }
 
+fn clef(http: reqwest::Client) -> Result<Clef, String> {
+    Ok(Clef {
+        http,
+        base: variable("CLOUDFLARE_API_URL").unwrap_or_else(|| CLOUDFLARE.to_owned()),
+        account: variable("CLOUDFLARE_ACCOUNT_ID").ok_or("CLOUDFLARE_ACCOUNT_ID must be set")?,
+        token: secret("CLOUDFLARE_API_TOKEN")?,
+        pace: Pace::default(),
+    })
+}
+
 fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, String> {
     let http = reqwest::Client::new();
     Ok(Mailbox {
@@ -38,74 +48,71 @@ fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, S
             expected_account,
             pace: Pace::default(),
         },
-        clef: Clef {
-            http: http.clone(),
-            base: variable("CLOUDFLARE_API_URL").unwrap_or_else(|| CLOUDFLARE.to_owned()),
-            account: variable("CLOUDFLARE_ACCOUNT_ID")
-                .ok_or("CLOUDFLARE_ACCOUNT_ID must be set")?,
-            token: secret("CLOUDFLARE_API_TOKEN")?,
-            pace: Pace::default(),
-        },
+        clef: clef(http.clone())?,
         crm: Crm { http, url: variable("SCOPE_CONTEXT_URL") },
     })
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Review {
+struct Read {
     account: String,
     access_token: String,
     since: Option<String>,
+    #[serde(default)]
+    config: Config,
+}
+
+#[derive(Deserialize)]
+struct Decide {
+    config: Config,
+    mails: Vec<Evidence>,
+    #[serde(default)]
+    ask: bool,
+}
+
+fn input<T: serde::de::DeserializeOwned>() -> Result<T, String> {
+    serde_json::from_str(
+        &std::io::read_to_string(std::io::stdin()).map_err(|_| "Could not read input")?,
+    )
+    .map_err(|_| "Invalid input".into())
+}
+
+fn output(value: impl Serialize) -> Result<(), String> {
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    serde_json::to_writer(&mut out, &value)
+        .and_then(|()| std::io::Write::flush(&mut out).map_err(serde_json::Error::io))
+        .map_err(|_| "Could not write decisions".to_owned())
+}
+
+async fn decide() -> Result<(), String> {
+    let Decide { config, mails, ask } = input()?;
+    let client = ask.then(|| clef(reqwest::Client::new())).transpose()?;
+    let rows = replay(&config, mails, client.as_ref()).await.map_err(|e| Refusal::from(e).code)?;
+    output(Review::new(config, rows))
 }
 
 async fn review() -> Result<(), String> {
-    let input: Review = serde_json::from_reader(std::io::stdin()).map_err(|_| "Invalid input")?;
-    let mailbox = mailbox(input.access_token, Some(input.account))?;
-    if let Some(since) = input.since {
+    let Read { account, access_token, since, config } = input()?;
+    let mailbox = mailbox(access_token, Some(account))?;
+    if let Some(since) = since {
         if since.is_empty() || !since.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err("Invalid history cursor".to_owned());
         }
         let (mails, cursor) =
-            arrivals(&mailbox, &since).await.map_err(|error| Refusal::from(error).code)?;
+            arrivals(&mailbox, &config, &since).await.map_err(|e| Refusal::from(e).code)?;
         let decisions: Vec<_> = mails
             .into_iter()
-            .filter_map(|mail| {
-                let label = mail.decision.label?;
-                Some(json!({ "id": mail.decision.message_id, "label": label }))
+            .map(|m| {
+                json!({
+                    "id": m.id, "labels": m.decision.labels, "skipsInbox": m.decision.skips_inbox
+                })
             })
             .collect();
-        return serde_json::to_writer(
-            std::io::stdout(),
-            &json!({ "historyId": cursor, "mails": decisions }),
-        )
-        .map_err(|_| "Could not write decisions".to_owned());
+        return output(json!({ "historyId": cursor, "mails": decisions }));
     }
-    let config = Config::archive_preview();
-    let mails = preview(&mailbox, &config, 200).await.map_err(|error| Refusal::from(error).code)?;
-    let labels: Vec<_> = config
-        .labels
-        .iter()
-        .map(|label| {
-            json!({
-                "key": label.key, "name": label.name, "description": label.description,
-                "canArchive": label.action.moves(),
-            })
-        })
-        .collect();
-    let messages: Vec<_> = mails
-        .iter()
-        .map(|mail| {
-            let decision = &mail.decision;
-            json!({
-                "id": decision.message_id, "subject": mail.subject, "from": mail.from,
-                "date": mail.date, "inInbox": mail.in_inbox, "label": decision.label,
-                "outcome": decision.outcome, "held": decision.held,
-                "canArchive": decision.action.is_some_and(Action::moves),
-            })
-        })
-        .collect();
-    serde_json::to_writer(std::io::stdout(), &json!({ "labels": labels, "mails": messages }))
-        .map_err(|_| "Could not write preview".to_owned())
+    let mails = preview(&mailbox, &config, 200).await.map_err(|e| Refusal::from(e).code)?;
+    output(Review::new(config, mails))
 }
 
 async fn serve() -> Result<(), String> {
@@ -134,10 +141,10 @@ async fn main() -> ExitCode {
     tracing_subscriber::registry()
         .with(fmt::layer().json().with_writer(std::io::stderr).with_filter(ours))
         .init();
-    let result = if std::env::args().nth(1).as_deref() == Some("review") {
-        review().await
-    } else {
-        serve().await
+    let result = match std::env::args().nth(1).as_deref() {
+        Some("review") => review().await,
+        Some("decide") => decide().await,
+        _ => serve().await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

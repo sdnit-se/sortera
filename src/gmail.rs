@@ -79,6 +79,7 @@ struct Listed {
 struct Message {
     id: String,
     thread_id: String,
+    internal_date: Option<String>,
     #[serde(default)]
     label_ids: Vec<String>,
     #[serde(default)]
@@ -127,7 +128,7 @@ fn no_reply(address: &str) -> bool {
         .any(|mark| local.contains(mark))
 }
 
-fn to_mail(message: Message, me: &str) -> Mail {
+fn to_mail(message: Message, me: &str) -> Result<Mail, GmailError> {
     let header = |name: &str| {
         message
             .payload
@@ -158,7 +159,22 @@ fn to_mail(message: Message, me: &str) -> Mail {
             || addresses(header("sender")).contains(&"calendar-notification@google.com".to_owned()),
         from_own_domain: own_domain,
     };
-    Mail {
+    let received = jiff::fmt::rfc2822::parse(header("date"))
+        .ok()
+        .map(|d| d.timestamp())
+        .or_else(|| {
+            jiff::Timestamp::from_millisecond(message.internal_date.as_ref()?.parse().ok()?).ok()
+        })
+        .ok_or(GmailError { op: "date", status: None })?;
+    Ok(Mail {
+        received: received.to_string(),
+        addresses: message
+            .payload
+            .headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case("to") || h.name.eq_ignore_ascii_case("cc"))
+            .flat_map(|h| addresses(&h.value))
+            .collect(),
         from_name: from.split('<').next().unwrap_or_default().replace('"', "").trim().to_owned(),
         to_me: if to.contains(&me) {
             ToMe::Direct
@@ -185,7 +201,7 @@ fn to_mail(message: Message, me: &str) -> Mail {
         from_address,
         id: message.id,
         thread_id: message.thread_id,
-    }
+    })
 }
 
 impl Gmail {
@@ -278,6 +294,6 @@ impl Gmail {
         {
             return Ok(None);
         }
-        Ok(Some(to_mail(message, me)))
+        to_mail(message, me).map(Some)
     }
 }
