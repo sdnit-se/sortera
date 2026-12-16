@@ -36,7 +36,7 @@ Scope passes JSON on standard input and reads JSON on standard output. Sortera s
 ```
 
 - The model defaults to `clef`. The other choice is `clef-flash`. Omitted built-ins keep their default names and are on with action `label`. Use `on: false` to turn one off.
-- Keys are unique and match `^[a-z0-9-]{1,40}$`. Every personal label needs a non-empty rule or description. A built-in takes extra rules and keeps its built-in description.
+- Keys are unique and match `^[a-z0-9-]{1,40}$`. A personal label with no rule and no description is accepted and matches nothing, so a caller can send settings a person is still writing. A built-in takes extra rules and keeps its built-in description.
 - Any `when` entry can match. Sortera trims the search text, ignores empty entries and looks for a case-insensitive substring in the sender's name or address (`from`), any To or Cc address (`to`), or the subject (`subject`).
 - For each enabled personal label without a rule match, Sortera asks Clef about its `ask` text in a separate request from the built-in questions. A score of at least 0.50 gives the label. Identical descriptions share an answer for that mail.
 
