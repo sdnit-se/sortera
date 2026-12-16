@@ -332,7 +332,7 @@ pub fn decide(config: &Config, evidence: &Evidence) -> Decision {
     } else if mail.is_reply {
         Some(Held::Reply)
     } else {
-        None
+        mail.from_address.is_empty().then_some(Held::Unproven)
     };
     let mut labels = Vec::new();
     let mut why = Why { who, what, by: Default::default() };

@@ -237,3 +237,39 @@ async fn a_display_name_written_as_an_address_is_never_taken_for_the_address() {
         assert!(own(id).is_empty(), "{id}");
     }
 }
+
+#[tokio::test]
+async fn a_mail_without_a_readable_sender_gets_its_labels_and_stays_in_the_inbox() {
+    let base = fixtures("people").into_iter().find(|f| f.written).unwrap();
+    let subject = base.subject.clone();
+    let senders = [r#""pilot@project.example" <>"#, r#"Pilot <"first last"@example.com>"#];
+    let mails = senders.iter().enumerate().map(|(index, from)| crate::fake::Fixture {
+        id: format!("unknown-{index}"),
+        from: (*from).into(),
+        written: false,
+        ..base.clone()
+    });
+    let fake = Fake::new(mails.collect())
+        .script(|body| (200, answers(body, "vendor", "newsletter", [0.02; 3])));
+    let url = fake.clone().serve().await;
+    let config = json!({"labels":[
+        {"key":"nyhetsbrev","name":"News","on":true,"action":"skipInbox"},
+        {"key":"rule","name":"Rule","on":true,"action":"skipInbox",
+         "when":[{"field":"subject","contains":subject}]}
+    ]});
+    let input = json!({"account":ME,"accessToken":"fake","config":config});
+    let review = run(&url, "review", input).await;
+    for mail in review["mails"].as_array().unwrap() {
+        assert_eq!(mail["fromAddress"], "");
+        assert_eq!(mail["labels"], json!(["nyhetsbrev", "rule"]));
+        assert_eq!((&mail["skipsInbox"], &mail["held"]), (&json!(false), &json!("unproven")));
+    }
+    assert_eq!(review["mails"].as_array().unwrap().len(), 2);
+    let looked_up = |call: &crate::fake::Call| {
+        call.search.as_deref().is_some_and(|query| query.starts_with("in:sent to:"))
+    };
+    assert!(
+        !fake.calls.lock().unwrap().iter().any(looked_up),
+        "no sent-mail lookup without a sender"
+    );
+}
