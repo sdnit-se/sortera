@@ -59,6 +59,7 @@ struct Read {
     account: String,
     access_token: String,
     since: Option<String>,
+    limit: Option<usize>,
     #[serde(default)]
     config: Config,
 }
@@ -93,7 +94,7 @@ async fn decide() -> Result<(), String> {
 }
 
 async fn review() -> Result<(), String> {
-    let Read { account, access_token, since, config } = input()?;
+    let Read { account, access_token, since, limit, config } = input()?;
     let mailbox = mailbox(access_token, Some(account))?;
     if let Some(since) = since {
         if since.is_empty() || !since.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -111,7 +112,11 @@ async fn review() -> Result<(), String> {
             .collect();
         return output(json!({ "historyId": cursor, "mails": decisions }));
     }
-    let mails = preview(&mailbox, &config, 200).await.map_err(|e| Refusal::from(e).code)?;
+    let limit = limit.unwrap_or(200);
+    if !(1..=200).contains(&limit) {
+        return Err("limit must be 1 to 200.".to_owned());
+    }
+    let mails = preview(&mailbox, &config, limit).await.map_err(|e| Refusal::from(e).code)?;
     output(Review::new(config, mails))
 }
 
