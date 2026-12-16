@@ -376,3 +376,45 @@ fn a_bad_key_is_refused_and_a_label_still_being_written_matches_nothing() {
         decide(&config, &mail(Signals::default()), &stranger(), saw(Who::Customer, What::Inquiry));
     assert_eq!(decision.labels, ["kunder"]);
 }
+
+#[test]
+fn a_description_nobody_has_asked_about_keeps_mail_in_the_inbox_until_it_is_answered() {
+    let mut config = Config::archive_preview();
+    config.labels.push(
+        serde_json::from_value(serde_json::json!(
+            {"key":"project","name":"Project","on":true,"action":"label","ask":"About the project"}
+        ))
+        .unwrap(),
+    );
+    let evidence = |answer: Option<f64>| Evidence {
+        mail: mail(BULK),
+        facts: stranger(),
+        model: config.model,
+        seen: saw(Who::Stranger, What::Newsletter),
+        answers: answer.map(|p| ("About the project".to_owned(), p)).into_iter().collect(),
+    };
+    let decided = |answer| sortera::domain::decide(&config, &evidence(answer));
+    assert_eq!((decided(None).skips_inbox, decided(None).held), (false, Some(Held::Unproven)));
+    assert_eq!(decided(None).labels, ["nyhetsbrev"]);
+    assert_eq!(decided(Some(0.9)).labels, ["nyhetsbrev", "project"]);
+    assert!(!decided(Some(0.9)).skips_inbox);
+    assert!(decided(Some(0.1)).skips_inbox);
+}
+
+#[test]
+fn a_rule_that_starts_with_an_at_sign_matches_that_domain_and_nothing_longer() {
+    let config: Config = serde_json::from_value(serde_json::json!({"labels":[
+        {"key":"project","name":"Project","on":true,"action":"label",
+         "when":[{"field":"from","contains":"@Example.se"}]}
+    ]}))
+    .unwrap();
+    let from = |address: &str| {
+        let mail = Mail { from_address: address.into(), ..mail(Signals::default()) };
+        decide(&config, &mail, &stranger(), saw(Who::Stranger, What::Conversation)).labels
+    };
+    assert_eq!(from("anna@example.se"), ["project"]);
+    assert_eq!(from("anna@mail.example.se"), ["project"]);
+    for other in ["anna@example.se.evil.test", "anna@notexample.se", "example.se@evil.test"] {
+        assert!(from(other).is_empty(), "{other}");
+    }
+}

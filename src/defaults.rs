@@ -79,12 +79,21 @@ impl Label {
                 && match rule.field {
                     Field::From => {
                         mail.from_name.to_lowercase().contains(&text)
-                            || mail.from_address.contains(&text)
+                            || sent_by(&mail.from_address, &text)
                     }
-                    Field::To => mail.addresses.iter().any(|a| a.contains(&text)),
+                    Field::To => mail.addresses.iter().any(|a| sent_by(a, &text)),
                     Field::Subject => mail.subject.to_lowercase().contains(&text),
                 }
         })
+    }
+}
+
+fn sent_by(address: &str, text: &str) -> bool {
+    match (text.strip_prefix('@'), address.rsplit_once('@')) {
+        (Some(domain), Some((_, host))) => {
+            host == domain || host.strip_suffix(domain).is_some_and(|sub| sub.ends_with('.'))
+        }
+        _ => address.contains(text),
     }
 }
 
