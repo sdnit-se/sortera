@@ -595,3 +595,26 @@ async fn deciding_for_a_write_looks_in_sent_mail_again_and_keeps_mail_written_to
     other["account"] = json!("another@example.test");
     assert!(!invoke(&url, "decide", other).await.status.success());
 }
+
+#[tokio::test]
+async fn sender_facts_handed_in_label_the_mail_and_keep_it_in_the_inbox_without_asking_who() {
+    let mut news = fixtures("first").into_iter().find(|f| f.id == "n2").unwrap();
+    news.headers.clear();
+    let sender = news.from.split('<').nth(1).unwrap().trim_end_matches('>').to_lowercase();
+    let fake = Fake::new(vec![news]);
+    let url = fake.clone().serve().await;
+    let leaves = json!({"key":"nyhetsbrev","name":"Newsletters","on":true,"action":"skipInbox"});
+    let mut input = json!({"account": ME, "accessToken": "fake", "config": {"labels": [leaves]}});
+    let stranger = run(&url, "review", input.clone()).await;
+    assert_eq!(stranger["mails"][0]["skipsInbox"], true);
+
+    input["facts"] = json!({ sender: { "sender": "customer" }, "other@example.test": { "sender": "candidate" } });
+    let known = run(&url, "review", input).await;
+    let mail = &known["mails"][0];
+    assert_eq!(mail["evidence"]["facts"]["sender"], "customer");
+    assert_eq!(mail["skipsInbox"], false);
+    assert_eq!(mail["held"], "known");
+    assert_eq!(mail["why"]["who"], "customer");
+    let asked = fake.asked.lock().unwrap();
+    assert!(asked.last().unwrap()["questions"].get("who").is_none());
+}

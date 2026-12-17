@@ -18,6 +18,7 @@ use crate::gmail::{Gmail, GmailError};
 pub struct Crm {
     pub http: reqwest::Client,
     pub url: Option<String>,
+    pub known: Option<HashMap<String, Facts>>,
 }
 
 pub struct Mailbox {
@@ -192,6 +193,9 @@ struct Known {
 
 impl Crm {
     async fn facts(&self, addresses: &[&str]) -> Result<HashMap<String, Facts>, Failure> {
+        if let Some(known) = &self.known {
+            return Ok(known.clone());
+        }
         let Some(url) = &self.url else {
             return Ok(HashMap::new());
         };
