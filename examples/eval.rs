@@ -5,7 +5,7 @@ mod fake;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::{Path, State};
 use axum::routing::post;
@@ -169,7 +169,7 @@ async fn main() {
                 base: proxy.clone(),
                 account: account.clone(),
                 token: "through-the-proxy".into(),
-                pace: Pace { tries: 6, base: Duration::from_secs(1) },
+                pace: Pace::default(),
             };
             if set == "own" {
                 own(&mailbox, *model, &fixtures).await;

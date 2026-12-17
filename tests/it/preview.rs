@@ -297,3 +297,33 @@ fn every_reason_a_log_may_hold_is_a_fixed_code_and_a_plain_sentence() {
         );
     }
 }
+
+#[tokio::test]
+async fn gmail_asking_us_to_slow_down_is_waited_out_and_the_mail_is_still_read() {
+    let fake = only("k5");
+    fake.slow_down.store(2, std::sync::atomic::Ordering::SeqCst);
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    assert_eq!(mails.len(), 1);
+    let gets = fake.calls.lock().unwrap().iter().filter(|call| call.format.is_some()).count();
+    assert_eq!(gets, 3);
+}
+
+#[tokio::test]
+async fn gmail_requests_keep_their_distance_and_one_sender_is_looked_up_in_sent_mail_once() {
+    let pitch = fixtures("first").into_iter().find(|fixture| fixture.id == "s1").unwrap();
+    let pitches =
+        (0..6).map(|n| crate::fake::Fixture { id: format!("s{n}"), ..pitch.clone() }).collect();
+    let fake = Fake::new(pitches);
+    let url = fake.clone().serve().await;
+    let mut mailbox = mailbox(&url);
+    mailbox.gmail.pace.gap = std::time::Duration::from_millis(20);
+    let started = std::time::Instant::now();
+    let (mails, unread) = preview(&mailbox, &Config::archive_preview(), 6).await.unwrap();
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!((mails.len(), unread), (6, 0));
+    assert!(started.elapsed() >= mailbox.gmail.pace.gap * (calls.len() as u32 - 1));
+    let sent = |call: &&crate::fake::Call| {
+        call.search.as_deref().is_some_and(|q| q.starts_with("in:sent to:"))
+    };
+    assert!(calls.iter().filter(sent).count() < 6);
+}

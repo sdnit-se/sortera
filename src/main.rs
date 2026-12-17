@@ -46,6 +46,7 @@ fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, S
             token,
             expected_account,
             pace: Pace::default(),
+            slot: Default::default(),
         },
         clef: clef(http.clone())?,
         crm: Crm { http, url: variable("SCOPE_CONTEXT_URL") },

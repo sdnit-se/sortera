@@ -307,7 +307,7 @@ async fn a_preview_leaves_out_a_mail_it_cannot_read_or_get_answered_and_says_how
 async fn a_preview_where_nothing_can_be_answered_stops_after_five_mails_and_names_the_cause() {
     let customer = fixtures("first").into_iter().find(|f| f.id == "k2").unwrap();
     let customers =
-        (0..12).map(|n| crate::fake::Fixture { id: format!("k{n}"), ..customer.clone() }).collect();
+        (0..60).map(|n| crate::fake::Fixture { id: format!("k{n}"), ..customer.clone() }).collect();
     let fake = Fake::new(customers).script(refuse);
     let url = fake.clone().serve().await;
     let result = invoke(&url, "review", json!({"account": ME, "accessToken": "fake"})).await;
@@ -316,7 +316,7 @@ async fn a_preview_where_nothing_can_be_answered_stops_after_five_mails_and_name
     let log = String::from_utf8_lossy(&result.stderr);
     let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(last["fields"]["reason"], "model.refused: The model answered 400.");
-    assert!(fake.asked.lock().unwrap().len() < 10);
+    assert!(fake.asked.lock().unwrap().len() < 30);
 }
 
 #[tokio::test]

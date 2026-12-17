@@ -6,11 +6,12 @@ use reqwest::{RequestBuilder, StatusCode, header::RETRY_AFTER};
 pub struct Pace {
     pub tries: u32,
     pub base: Duration,
+    pub gap: Duration,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { tries: 6, base: Duration::from_secs(1) }
+        Self { tries: 6, base: Duration::from_secs(1), gap: Duration::from_millis(25) }
     }
 }
 
@@ -20,10 +21,14 @@ pub enum Stopped {
     Status(u16, String),
 }
 
+pub fn busy(status: u16) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS.as_u16() || status >= 500
+}
+
 pub async fn send(
     pace: Pace,
     request: impl Fn() -> RequestBuilder,
-    give_up: impl Fn(u16, &str) -> bool,
+    retry: impl Fn(u16, &str) -> bool,
 ) -> Result<String, Stopped> {
     let mut attempt = 0;
     loop {
@@ -44,8 +49,7 @@ pub async fn send(
                 if status.is_success() {
                     return Ok(body);
                 }
-                let transient = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
-                if !transient || give_up(status.as_u16(), &body) {
+                if !retry(status.as_u16(), &body) {
                     return Err(Stopped::Status(status.as_u16(), body));
                 }
                 Stopped::Status(status.as_u16(), body)

@@ -1,4 +1,8 @@
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
 use serde::{Deserialize, de::DeserializeOwned};
+use tokio::time::Instant;
 
 use crate::domain::{Mail, Signals, ToMe};
 use crate::pace::{self, Pace, Stopped};
@@ -15,6 +19,23 @@ pub struct Gmail {
     pub token: String,
     pub expected_account: Option<String>,
     pub pace: Pace,
+    pub slot: Slot,
+}
+
+#[derive(Default)]
+pub struct Slot(Mutex<Option<Instant>>);
+
+impl Slot {
+    async fn wait(&self, gap: Duration) {
+        let now = Instant::now();
+        let at = {
+            let mut next = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let at = next.map_or(now, |at| at.max(now));
+            *next = Some(at + gap);
+            at
+        };
+        tokio::time::sleep_until(at).await;
+    }
 }
 
 pub const GOOGLE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -246,14 +267,17 @@ impl Gmail {
     ) -> Result<T, GmailError> {
         let url = format!("{}{path}", self.base);
         let request = || self.http.get(&url).query(query).bearer_auth(&self.token);
-        let body =
-            pace::send(self.pace, request, |_, _| false).await.map_err(|stopped| GmailError {
-                op,
-                status: match stopped {
-                    Stopped::Status(status, _) => Some(status),
-                    Stopped::Unreachable => None,
-                },
-            })?;
+        let retry = |status, body: &str| {
+            pace::busy(status) || status == 403 && body.to_lowercase().contains("ratelimitexceeded")
+        };
+        self.slot.wait(self.pace.gap).await;
+        let body = pace::send(self.pace, request, retry).await.map_err(|stopped| GmailError {
+            op,
+            status: match stopped {
+                Stopped::Status(status, _) => Some(status),
+                Stopped::Unreachable => None,
+            },
+        })?;
         serde_json::from_str(&body).map_err(|_| GmailError { op, status: None })
     }
 

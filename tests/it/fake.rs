@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -58,6 +59,7 @@ pub struct Fake {
     pub script: Script,
     pub broken: Option<Value>,
     pub gone: Vec<String>,
+    pub slow_down: Arc<AtomicUsize>,
     pub bare: bool,
     pub calls: Arc<Mutex<Vec<Call>>>,
     pub asked: Arc<Mutex<Vec<Value>>>,
@@ -127,6 +129,7 @@ impl Fake {
             }),
             broken: None,
             gone: vec![],
+            slow_down: Arc::default(),
             bare: false,
             calls: Arc::default(),
             asked: Arc::default(),
@@ -156,7 +159,7 @@ impl Fake {
 
 pub fn mailbox(url: &str) -> Mailbox {
     let http = reqwest::Client::new();
-    let pace = Pace { tries: 3, base: Duration::from_millis(1) };
+    let pace = Pace { tries: 3, base: Duration::from_millis(1), gap: Duration::ZERO };
     Mailbox {
         gmail: Gmail {
             http: http.clone(),
@@ -164,6 +167,7 @@ pub fn mailbox(url: &str) -> Mailbox {
             token: "fake".into(),
             expected_account: None,
             pace,
+            slot: Default::default(),
         },
         clef: Clef {
             http: http.clone(),
@@ -268,6 +272,18 @@ async fn gmail(
             (StatusCode::OK, Json(json!({ "messages": listed })))
         }
         path => match path.strip_prefix("messages/").and_then(found) {
+            Some(_)
+                if fake
+                    .slow_down
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok() =>
+            {
+                let reason = json!({ "reason": "userRateLimitExceeded" });
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": { "code": 403, "errors": [reason] } })),
+                )
+            }
             Some(fixture) => {
                 let body = fake
                     .broken

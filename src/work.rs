@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use rmcp::schemars::{self, JsonSchema};
@@ -168,7 +169,8 @@ impl Crm {
     }
 }
 
-const AT_ONCE: usize = 5;
+const AT_ONCE: usize = 16;
+const GIVE_UP_AFTER: usize = 5;
 
 async fn gather<T>(
     tasks: impl Stream<Item = impl Future<Output = Result<T, Failure>>>,
@@ -186,7 +188,7 @@ async fn gather<T>(
                 tracing::warn!(reason = failure.reason(), "mail left out");
                 first.get_or_insert(failure);
                 in_a_row += 1;
-                if !lenient || in_a_row == AT_ONCE {
+                if !lenient || in_a_row == GIVE_UP_AFTER {
                     break;
                 }
             }
@@ -239,6 +241,7 @@ async fn classify(
     let senders: Vec<_> = mails.iter().map(|mail| mail.from_address.as_str()).collect();
     let known = &crm.facts(&senders).await?;
     let potential = &Config::archive_preview();
+    let written = &Mutex::new(HashMap::<String, bool>::new());
     let decided = stream::iter(mails).map(|mail| async move {
         let facts = known.get(&mail.from_address).cloned().unwrap_or_default();
         let settled = settle(&mail, &facts);
@@ -248,11 +251,17 @@ async fn classify(
         };
         let mut evidence =
             Evidence { mail, facts, model: config.model, seen, answers: Default::default() };
-        if !evidence.mail.signals.bulk()
-            && decide(potential, &evidence).skips_inbox
-            && gmail.wrote_to(&evidence.mail.from_address).await.map_err(Failure::Gmail)?
-        {
-            evidence.facts.sender = Sender::Correspondent;
+        if !evidence.mail.signals.bulk() && decide(potential, &evidence).skips_inbox {
+            let from = &evidence.mail.from_address;
+            let known = written.lock().unwrap_or_else(PoisonError::into_inner).get(from).copied();
+            let wrote = match known {
+                Some(wrote) => wrote,
+                None => gmail.wrote_to(from).await.map_err(Failure::Gmail)?,
+            };
+            written.lock().unwrap_or_else(PoisonError::into_inner).insert(from.clone(), wrote);
+            if wrote {
+                evidence.facts.sender = Sender::Correspondent;
+            }
         }
         apply(config, evidence, Some(clef), tokens).await
     });
