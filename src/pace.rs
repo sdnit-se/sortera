@@ -88,6 +88,11 @@ pub async fn send(
         if attempt >= pace.tries || wait > LONGEST_WAIT.max(pace.base * 16) {
             return Err(stopped);
         }
+        let status = match &stopped {
+            Stopped::Status(status, _) => *status,
+            Stopped::Unreachable => 0,
+        };
+        tracing::warn!(status, attempt, "asked to wait");
         tokio::time::sleep(wait.min(LONGEST_WAIT)).await;
     }
 }
