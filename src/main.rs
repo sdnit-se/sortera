@@ -44,17 +44,21 @@ fn clef(http: reqwest::Client) -> Result<Clef, String> {
     })
 }
 
+fn gmail(http: reqwest::Client, token: String, expected_account: Option<String>) -> Gmail {
+    Gmail {
+        http,
+        base: variable("GMAIL_API_URL").unwrap_or_else(|| GOOGLE.to_owned()),
+        token,
+        expected_account,
+        pace: Pace::default(),
+        slot: Default::default(),
+    }
+}
+
 fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, String> {
     let http = client()?;
     Ok(Mailbox {
-        gmail: Gmail {
-            http: http.clone(),
-            base: variable("GMAIL_API_URL").unwrap_or_else(|| GOOGLE.to_owned()),
-            token,
-            expected_account,
-            pace: Pace::default(),
-            slot: Default::default(),
-        },
+        gmail: gmail(http.clone(), token, expected_account),
         clef: clef(http.clone())?,
         crm: Crm { http, url: variable("SCOPE_CONTEXT_URL") },
     })
@@ -74,11 +78,14 @@ struct Read {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Decide {
     config: Config,
     mails: Vec<Evidence>,
     #[serde(default)]
     ask: bool,
+    account: Option<String>,
+    access_token: Option<String>,
 }
 
 fn input<T: serde::de::DeserializeOwned>() -> Result<T, String> {
@@ -96,10 +103,14 @@ fn output(value: impl Serialize) -> Result<(), String> {
 }
 
 async fn decide() -> Result<(), String> {
-    let Decide { config, mails, ask } = input()?;
-    let client = if ask { Some(clef(client()?)?) } else { None };
-    let rows = replay(&config, mails, client.as_ref()).await.map_err(|e| e.reason())?;
-    output(Review::new(config, rows, 0))
+    let Decide { config, mails, ask, account, access_token } = input()?;
+    let model = if ask { Some(clef(client()?)?) } else { None };
+    let sent = match access_token {
+        Some(token) => Some(gmail(client()?, token, Some(account.ok_or("Invalid input")?))),
+        None => None,
+    };
+    let rows = replay(&config, mails, model.as_ref(), sent.as_ref()).await;
+    output(Review::new(config, rows.map_err(|e| e.reason())?, 0))
 }
 
 async fn review() -> Result<(), String> {

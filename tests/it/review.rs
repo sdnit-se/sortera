@@ -9,7 +9,7 @@ use crate::fake::{Fake, ME, answers, fixtures};
 fn start(url: &str, command: &str, input: Value) -> std::process::Child {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sortera"));
     cmd.env_clear().arg(command);
-    if command == "review" {
+    if command == "review" || input.get("accessToken").is_some() {
         cmd.env("GMAIL_API_URL", format!("{url}/gmail"));
     }
     if command == "review" || input["ask"] == true {
@@ -565,4 +565,34 @@ async fn a_refresh_rechecks_negative_and_unchecked_senders_before_moving_mail() 
             assert_eq!(row["held"], "known");
         }
     }
+}
+
+#[tokio::test]
+async fn deciding_for_a_write_looks_in_sent_mail_again_and_keeps_mail_written_to_since() {
+    let mut news = fixtures("first").into_iter().find(|f| f.id == "n2").unwrap();
+    news.headers.clear();
+    let url = Fake::new(vec![news.clone()]).serve().await;
+    let leaves = json!({"key":"nyhetsbrev","name":"Newsletters","on":true,"action":"skipInbox"});
+    let config = json!({ "labels": [leaves] });
+    let read = json!({"account": ME, "accessToken": "fake", "config": config});
+    let read = run(&url, "review", read).await;
+    assert_eq!(read["mails"][0]["skipsInbox"], true);
+    let mails = json!([read["mails"][0]["evidence"]]);
+
+    news.written = true;
+    let since = Fake::new(vec![news]);
+    let url = since.clone().serve().await;
+    let offline = run(&url, "decide", json!({"config": config, "mails": mails})).await;
+    assert_eq!(offline["mails"][0]["skipsInbox"], true);
+    assert!(since.calls.lock().unwrap().is_empty());
+
+    let write = json!({"config": config, "mails": mails, "account": ME, "accessToken": "fake"});
+    let decided = run(&url, "decide", write.clone()).await;
+    assert_eq!(decided["mails"][0]["skipsInbox"], false);
+    assert_eq!(decided["mails"][0]["held"], "known");
+    assert_eq!(since.calls.lock().unwrap().len(), 2);
+
+    let mut other = write;
+    other["account"] = json!("another@example.test");
+    assert!(!invoke(&url, "decide", other).await.status.success());
 }

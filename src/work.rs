@@ -146,13 +146,40 @@ async fn apply(
     })
 }
 
+type Lookup<'a> = Shared<BoxFuture<'a, Result<bool, GmailError>>>;
+
 pub async fn replay(
     config: &Config,
     mails: Vec<Evidence>,
     clef: Option<&Clef>,
+    gmail: Option<&Gmail>,
 ) -> Result<Vec<Previewed>, Failure> {
+    if let Some(gmail) = gmail {
+        gmail.me().await.map_err(Failure::Gmail)?;
+    }
+    let written = &Mutex::new(HashMap::<String, Lookup>::new());
     stream::iter(mails)
-        .map(|mail| apply(config, mail, clef, 0))
+        .map(|mail| async move {
+            let mut decided = apply(config, mail, clef, 0).await?;
+            let evidence = &mut decided.evidence;
+            if let Some(gmail) = gmail
+                && decided.decision.skips_inbox
+                && !evidence.mail.signals.bulk()
+            {
+                let from = evidence.mail.from_address.clone();
+                let lookup = written
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(from.clone())
+                    .or_insert_with(|| async move { gmail.wrote_to(&from).await }.boxed().shared())
+                    .clone();
+                if lookup.await.map_err(Failure::Gmail)? {
+                    evidence.facts.sender = Sender::Correspondent;
+                    decided.decision = decide(config, evidence);
+                }
+            }
+            Ok(decided)
+        })
         .buffered(AT_ONCE)
         .try_collect()
         .await
@@ -320,7 +347,6 @@ async fn classify(
     };
     let known = &known;
     let potential = &Config::archive_preview();
-    type Lookup<'a> = Shared<BoxFuture<'a, Result<bool, GmailError>>>;
     let written = &Mutex::new(HashMap::<String, Lookup>::new());
     let decided = mails.map(|read| async move {
         let mail = read.await?.ok_or(Failure::Slow)?;
