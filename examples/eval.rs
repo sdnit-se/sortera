@@ -177,8 +177,10 @@ async fn main() {
             }
             let config = Config { model: *model, ..Config::archive_preview() };
             let before = up.calls.lock().unwrap().len();
-            let (mails, unread) =
-                preview(&mailbox, &config, fixtures.len()).await.expect("preview failed");
+            let read = preview(&mailbox, &config, fixtures.len()).await;
+            std::fs::write(CACHE, serde_json::to_string(&*up.cache.lock().unwrap()).unwrap())
+                .unwrap();
+            let (mails, unread) = read.expect("preview failed");
             assert_eq!(unread, 0, "a mail was left out, so scores would land on the wrong mail");
             let calls: Vec<(u16, u128)> = up.calls.lock().unwrap()[before..].to_vec();
             let mut right = 0;
