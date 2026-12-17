@@ -98,6 +98,12 @@ pub struct Facts {
     pub company: Option<String>,
 }
 
+impl Facts {
+    pub fn from_the_caller(&self) -> bool {
+        !matches!(self.sender, Sender::Unknown | Sender::Correspondent)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Signals {
     pub list: bool,

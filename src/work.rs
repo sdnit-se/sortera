@@ -365,7 +365,7 @@ async fn classify(
             .known
             .get(&mail.id)
             .and_then(|v| Answer::deserialize(v).ok())
-            .filter(|a| a.model == config.model);
+            .filter(|a| a.model == config.model && !facts.from_the_caller());
         let settled = settle(&mail, &facts);
         let cached = answer.as_ref().map(|a| a.seen);
         let (seen, tokens) = match settled.decided().or(cached) {

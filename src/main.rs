@@ -111,11 +111,9 @@ fn output(value: impl Serialize) -> Result<(), String> {
 
 async fn decide() -> Result<(), String> {
     let Decide { config, mut mails, ask, account, access_token, facts } = input()?;
-    for evidence in mails.iter_mut().filter(|_| facts.is_some()) {
+    for evidence in mails.iter_mut().filter(|it| it.facts.sender == Sender::Unknown) {
         let known = facts.as_ref().and_then(|facts| facts.get(&evidence.mail.from_address));
-        if known.is_some() || evidence.facts.sender != Sender::Correspondent {
-            evidence.facts = known.cloned().unwrap_or_default();
-        }
+        evidence.facts = known.cloned().unwrap_or_default();
     }
     let model = if ask { Some(clef(client()?)?) } else { None };
     let sent = match access_token {
