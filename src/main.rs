@@ -7,7 +7,7 @@ use sortera::clef::{CLOUDFLARE, Clef};
 use sortera::domain::{Config, Evidence};
 use sortera::gmail::{GOOGLE, Gmail};
 use sortera::pace::Pace;
-use sortera::work::{Crm, Mailbox, Review, arrivals, preview, replay};
+use sortera::work::{Crm, Mailbox, Options, Review, arrivals, read, replay};
 use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -44,17 +44,21 @@ fn clef(http: reqwest::Client) -> Result<Clef, String> {
     })
 }
 
+fn gmail(http: reqwest::Client, token: String, expected_account: Option<String>) -> Gmail {
+    Gmail {
+        http,
+        base: variable("GMAIL_API_URL").unwrap_or_else(|| GOOGLE.to_owned()),
+        token,
+        expected_account,
+        pace: Pace::default(),
+        slot: Default::default(),
+    }
+}
+
 fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, String> {
     let http = client()?;
     Ok(Mailbox {
-        gmail: Gmail {
-            http: http.clone(),
-            base: variable("GMAIL_API_URL").unwrap_or_else(|| GOOGLE.to_owned()),
-            token,
-            expected_account,
-            pace: Pace::default(),
-            slot: Default::default(),
-        },
+        gmail: gmail(http.clone(), token, expected_account),
         clef: clef(http.clone())?,
         crm: Crm { http, url: variable("SCOPE_CONTEXT_URL") },
     })
@@ -67,16 +71,21 @@ struct Read {
     access_token: String,
     since: Option<String>,
     limit: Option<usize>,
+    #[serde(flatten)]
+    options: Options,
     #[serde(default)]
     config: Config,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Decide {
     config: Config,
     mails: Vec<Evidence>,
     #[serde(default)]
     ask: bool,
+    account: Option<String>,
+    access_token: Option<String>,
 }
 
 fn input<T: serde::de::DeserializeOwned>() -> Result<T, String> {
@@ -94,14 +103,18 @@ fn output(value: impl Serialize) -> Result<(), String> {
 }
 
 async fn decide() -> Result<(), String> {
-    let Decide { config, mails, ask } = input()?;
-    let client = if ask { Some(clef(client()?)?) } else { None };
-    let rows = replay(&config, mails, client.as_ref()).await.map_err(|e| e.reason())?;
-    output(Review::new(config, rows, 0))
+    let Decide { config, mails, ask, account, access_token } = input()?;
+    let model = if ask { Some(clef(client()?)?) } else { None };
+    let sent = match access_token {
+        Some(token) => Some(gmail(client()?, token, Some(account.ok_or("Invalid input")?))),
+        None => None,
+    };
+    let rows = replay(&config, mails, model.as_ref(), sent.as_ref()).await;
+    output(Review::new(config, rows.map_err(|e| e.reason())?, 0))
 }
 
 async fn review() -> Result<(), String> {
-    let Read { account, access_token, since, limit, config } = input()?;
+    let Read { account, access_token, since, limit, config, options } = input()?;
     let mailbox = mailbox(access_token, Some(account))?;
     if let Some(since) = since {
         if since.is_empty() || !since.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -122,7 +135,10 @@ async fn review() -> Result<(), String> {
     if !(1..=200).contains(&limit) {
         return Err("limit must be 1 to 200.".to_owned());
     }
-    let (mails, unread) = preview(&mailbox, &config, limit).await.map_err(|e| e.reason())?;
+    let (mails, unread) = read(&mailbox, &config, limit, &options).await.map_err(|e| e.reason())?;
+    if options.stream {
+        return Ok(());
+    }
     output(Review::new(config, mails, unread))
 }
 

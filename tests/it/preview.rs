@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use sortera::clef::ClefError;
 use sortera::domain::{Config, Held, Model};
 use sortera::gmail::GmailError;
-use sortera::work::{Failure, Previewed, preview};
+use sortera::work::{Failure, Options, Previewed, preview, read};
 
 use crate::fake::{Fake, answers, fixtures, mailbox, own};
 
@@ -424,4 +424,84 @@ async fn a_rate_limit_gmail_never_lifts_is_reported_as_too_many_requests_not_as_
     fake.slow_down.store(100, std::sync::atomic::Ordering::SeqCst);
     let failure = run(&fake, &Config::default()).await.unwrap_err();
     assert_eq!(failure, Failure::Gmail(GmailError { op: "get", status: Some(429) }));
+}
+
+fn streaming() -> Options {
+    serde_json::from_value(json!({"stream":true})).unwrap()
+}
+
+#[tokio::test]
+async fn the_stream_keeps_later_answers_when_a_get_or_a_decision_hangs() {
+    use std::time::Duration;
+    for delayed_get in [true, false] {
+        let mut mail = copies("k2", 3);
+        if !delayed_get {
+            mail[1].subject = "Wait for the deadline".into();
+        }
+        let mut fake = Fake::new(mail);
+        if delayed_get {
+            fake.delay = Some("k2-1".into());
+        }
+        let mut mailbox = mailbox(&fake.serve().await);
+        mailbox.gmail.pace.patience = Duration::from_millis(400);
+        let config = Config::default();
+        let options = streaming();
+        let task = read(&mailbox, &config, 3, &options);
+        let bound = if delayed_get { 350 } else { 800 };
+        let (mails, unread) =
+            tokio::time::timeout(Duration::from_millis(bound), task).await.unwrap().unwrap();
+        assert_eq!(unread, 1);
+        assert_eq!(mails.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["k2-0", "k2-2"]);
+    }
+}
+
+#[tokio::test]
+async fn a_stream_with_no_answer_by_the_deadline_fails_even_after_listing_mail() {
+    let mut mail = copies("k2", 1);
+    mail[0].subject = "Wait for the deadline".into();
+    let mut mailbox = mailbox(&Fake::new(mail).serve().await);
+    mailbox.gmail.pace.patience = std::time::Duration::from_millis(250);
+    let error = read(&mailbox, &Config::default(), 1, &streaming()).await.unwrap_err();
+    assert_eq!(error, Failure::Slow);
+}
+
+#[tokio::test]
+async fn the_stream_paces_retries_and_reports_a_persistent_quota_limit_as_429() {
+    let fake = only("k5");
+    fake.slow_down.store(10, std::sync::atomic::Ordering::SeqCst);
+    let mut mailbox = mailbox(&fake.clone().serve().await);
+    mailbox.gmail.pace.gap = std::time::Duration::from_millis(25);
+    let started = std::time::Instant::now();
+    let error = read(&mailbox, &Config::default(), 1, &streaming()).await.unwrap_err();
+    assert_eq!(error, Failure::Gmail(GmailError { op: "get", status: Some(429) }));
+    assert_eq!(fake.calls.lock().unwrap().len(), 5);
+    assert!(started.elapsed() >= mailbox.gmail.pace.gap * 4);
+}
+
+#[tokio::test]
+async fn the_stream_shares_one_sent_search_and_keeps_finished_mail_after_five_failures() {
+    let mut news = copies("n2", 16);
+    for mail in &mut news {
+        mail.headers.clear();
+    }
+    let refused: Vec<_> = news[1..6].iter().map(|mail| mail.subject.clone()).collect();
+    let fake = Fake::new(news).script(move |asked| {
+        if refused.iter().any(|subject| asked["state"]["subject"] == *subject) {
+            (400, json!({}))
+        } else {
+            (200, answers(asked, "vendor", "newsletter", [0.02; 3]))
+        }
+    });
+    let mailbox = mailbox(&fake.clone().serve().await);
+    let config = Config::archive_preview();
+    let (mails, unread) = read(&mailbox, &config, 16, &streaming()).await.unwrap();
+    assert_eq!((mails.len(), unread), (11, 5));
+    assert_eq!(mails[0].id, "n2-0");
+    assert_eq!(mails[1].id, "n2-6");
+    assert_eq!(mails[10].id, "n2-15");
+    let calls = fake.calls.lock().unwrap();
+    let searches = calls.iter().filter(|call| {
+        call.search.as_deref().is_some_and(|query| query.starts_with("in:sent to:"))
+    });
+    assert_eq!(searches.count(), 1);
 }
