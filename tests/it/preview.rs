@@ -477,3 +477,31 @@ async fn the_stream_paces_retries_and_reports_a_persistent_quota_limit_as_429() 
     assert_eq!(fake.calls.lock().unwrap().len(), 5);
     assert!(started.elapsed() >= mailbox.gmail.pace.gap * 4);
 }
+
+#[tokio::test]
+async fn the_stream_shares_one_sent_search_and_keeps_finished_mail_after_five_failures() {
+    let mut news = copies("n2", 16);
+    for mail in &mut news {
+        mail.headers.clear();
+    }
+    let refused: Vec<_> = news[1..6].iter().map(|mail| mail.subject.clone()).collect();
+    let fake = Fake::new(news).script(move |asked| {
+        if refused.iter().any(|subject| asked["state"]["subject"] == *subject) {
+            (400, json!({}))
+        } else {
+            (200, answers(asked, "vendor", "newsletter", [0.02; 3]))
+        }
+    });
+    let mailbox = mailbox(&fake.clone().serve().await);
+    let config = Config::archive_preview();
+    let (mails, unread) = read(&mailbox, &config, 16, &streaming()).await.unwrap();
+    assert_eq!((mails.len(), unread), (11, 5));
+    assert_eq!(mails[0].id, "n2-0");
+    assert_eq!(mails[1].id, "n2-6");
+    assert_eq!(mails[10].id, "n2-15");
+    let calls = fake.calls.lock().unwrap();
+    let searches = calls.iter().filter(|call| {
+        call.search.as_deref().is_some_and(|query| query.starts_with("in:sent to:"))
+    });
+    assert_eq!(searches.count(), 1);
+}
