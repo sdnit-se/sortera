@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sortera::api::operations;
 use sortera::clef::{CLOUDFLARE, Clef};
-use sortera::domain::{Config, Evidence, Facts};
+use sortera::domain::{Config, Evidence, Facts, Sender};
 use sortera::gmail::{GOOGLE, Gmail};
 use sortera::pace::Pace;
 use sortera::work::{Crm, Mailbox, Options, Review, arrivals, read, replay};
@@ -92,6 +92,7 @@ struct Decide {
     ask: bool,
     account: Option<String>,
     access_token: Option<String>,
+    facts: Option<HashMap<String, Facts>>,
 }
 
 fn input<T: serde::de::DeserializeOwned>() -> Result<T, String> {
@@ -109,7 +110,13 @@ fn output(value: impl Serialize) -> Result<(), String> {
 }
 
 async fn decide() -> Result<(), String> {
-    let Decide { config, mails, ask, account, access_token } = input()?;
+    let Decide { config, mut mails, ask, account, access_token, facts } = input()?;
+    for evidence in mails.iter_mut().filter(|_| facts.is_some()) {
+        let known = facts.as_ref().and_then(|facts| facts.get(&evidence.mail.from_address));
+        if known.is_some() || evidence.facts.sender != Sender::Correspondent {
+            evidence.facts = known.cloned().unwrap_or_default();
+        }
+    }
     let model = if ask { Some(clef(client()?)?) } else { None };
     let sent = match access_token {
         Some(token) => Some(gmail(client()?, token, Some(account.ok_or("Invalid input")?))),

@@ -85,6 +85,7 @@ pub enum Sender {
     Candidate,
     Partner,
     Colleague,
+    Contact,
     Correspondent,
     #[default]
     Unknown,
@@ -284,7 +285,7 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
         Sender::Customer | Sender::Prospect => Some(Who::Customer),
         Sender::Candidate => Some(Who::Candidate),
         Sender::Colleague => Some(Who::Colleague),
-        Sender::Partner | Sender::Correspondent => None,
+        Sender::Partner | Sender::Contact | Sender::Correspondent => None,
         Sender::Unknown if mail.signals.automated || mail.signals.no_reply => Some(Who::Service),
         Sender::Unknown => mail.signals.from_own_domain.then_some(Who::Colleague),
     };
