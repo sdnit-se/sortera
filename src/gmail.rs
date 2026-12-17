@@ -3,7 +3,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use crate::domain::{Mail, Signals, ToMe};
 use crate::pace::{self, Pace, Stopped};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GmailError {
     pub op: &'static str,
     pub status: Option<u16>,

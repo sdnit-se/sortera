@@ -8,7 +8,7 @@ use crate::pace::{self, Pace, Stopped};
 
 pub const CLOUDFLARE: &str = "https://api.cloudflare.com/client/v4";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClefError {
     AllowanceUsedUp,
     RateLimited,

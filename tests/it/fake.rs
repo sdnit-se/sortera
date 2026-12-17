@@ -57,6 +57,7 @@ pub struct Fake {
     pub fixtures: Arc<Vec<Fixture>>,
     pub script: Script,
     pub broken: Option<Value>,
+    pub gone: Vec<String>,
     pub bare: bool,
     pub calls: Arc<Mutex<Vec<Call>>>,
     pub asked: Arc<Mutex<Vec<Value>>>,
@@ -125,6 +126,7 @@ impl Fake {
                 (200, given)
             }),
             broken: None,
+            gone: vec![],
             bare: false,
             calls: Arc::default(),
             asked: Arc::default(),
@@ -259,7 +261,9 @@ async fn gmail(
                 .fixtures
                 .iter()
                 .take(limit.unwrap_or(100))
-                .map(|fixture| json!({ "id": fixture.id }))
+                .map(|fixture| &fixture.id)
+                .chain(&fake.gone)
+                .map(|id| json!({ "id": id }))
                 .collect();
             (StatusCode::OK, Json(json!({ "messages": listed })))
         }

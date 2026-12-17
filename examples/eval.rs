@@ -177,7 +177,8 @@ async fn main() {
             }
             let config = Config { model: *model, ..Config::archive_preview() };
             let before = up.calls.lock().unwrap().len();
-            let mails = preview(&mailbox, &config, fixtures.len()).await.expect("preview failed");
+            let (mails, _) =
+                preview(&mailbox, &config, fixtures.len()).await.expect("preview failed");
             let calls: Vec<(u16, u128)> = up.calls.lock().unwrap()[before..].to_vec();
             let mut right = 0;
             let mut unsure = 0;

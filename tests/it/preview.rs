@@ -1,13 +1,14 @@
 use serde_json::{Value, json};
 use sortera::clef::ClefError;
 use sortera::domain::{Config, Held, Model};
+use sortera::gmail::GmailError;
 use sortera::work::{Failure, Previewed, preview};
 
 use crate::fake::{Fake, answers, fixtures, mailbox, own};
 
 async fn run(fake: &Fake, config: &Config) -> Result<Vec<Previewed>, Failure> {
     let url = fake.clone().serve().await;
-    preview(&mailbox(&url), config, fake.fixtures.len()).await
+    preview(&mailbox(&url), config, fake.fixtures.len()).await.map(|(mails, _)| mails)
 }
 
 fn only(id: &str) -> Fake {
@@ -277,4 +278,22 @@ async fn mail_from_an_address_the_reader_wrote_to_never_leaves_the_inbox() {
     }
     let stranger = mails.iter().find(|mail| mail.id == "s03").unwrap();
     assert!(stranger.decision.skips_inbox);
+}
+
+#[test]
+fn every_reason_a_log_may_hold_is_a_fixed_code_and_a_plain_sentence() {
+    use ClefError::{AllowanceUsedUp, RateLimited, Refused, Unreachable, Unreadable};
+    let gmail = |status| Failure::Gmail(GmailError { op: "get", status });
+    let model = [AllowanceUsedUp, RateLimited, Refused(400), Unreachable, Unreadable];
+    let failures = [gmail(Some(403)), gmail(None), Failure::Crm].into_iter();
+    for failure in failures.chain(model.into_iter().map(Failure::Clef)) {
+        let reason = failure.reason();
+        let (code, sentence) = reason.split_once(": ").unwrap();
+        assert!(code.chars().all(|c| c.is_ascii_lowercase() || "._".contains(c)), "{reason}");
+        assert!(sentence.len() <= 120, "{reason}");
+        assert!(
+            sentence.chars().all(|c| c.is_ascii_alphanumeric() || " .,'".contains(c)),
+            "{reason}"
+        );
+    }
 }
