@@ -370,20 +370,17 @@ async fn classify(
         let wrote = answer.as_ref().is_some_and(|a| a.wrote);
         let answers = answer.map(|a| a.answers).unwrap_or_default();
         let mut evidence = Evidence { mail, facts, model: config.model, seen, answers };
-        let from = evidence.mail.from_address.clone();
-        let lookups = || written.lock().unwrap_or_else(PoisonError::into_inner);
-        if wrote {
-            lookups().insert(from.clone(), std::future::ready(Ok(true)).boxed().shared());
-        }
-        let reuse = wrote && evidence.facts.sender == Sender::Unknown;
-        if reuse || !evidence.mail.signals.bulk() && decide(potential, &evidence).skips_inbox {
-            let lookup = lookups()
+        if wrote && evidence.facts.sender == Sender::Unknown {
+            evidence.facts.sender = Sender::Correspondent;
+        } else if !evidence.mail.signals.bulk() && decide(potential, &evidence).skips_inbox {
+            let from = evidence.mail.from_address.clone();
+            let lookup = written
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
                 .entry(from.clone())
                 .or_insert_with(|| async move { gmail.wrote_to(&from).await }.boxed().shared())
                 .clone();
-            let _ = lookup.await;
-            let latest = lookups()[&evidence.mail.from_address].clone();
-            if latest.await.map_err(Failure::Gmail)? {
+            if lookup.await.map_err(Failure::Gmail)? {
                 evidence.facts.sender = Sender::Correspondent;
             }
         }

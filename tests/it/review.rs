@@ -431,7 +431,7 @@ async fn a_fresh_star_and_header_fact_win_over_known_answers() {
 }
 
 #[tokio::test]
-async fn a_known_correspondent_protects_later_mail_from_the_same_sender() {
+async fn a_remembered_yes_keeps_its_own_mail_and_the_senders_other_mail_is_looked_up_once() {
     let source = fixtures("people").into_iter().find(|f| f.written).unwrap();
     let mail = |id: &str| crate::fake::Fixture { id: id.into(), written: false, ..source.clone() };
     let fake = Fake::new(vec![mail("yes"), mail("no"), mail("new")])
@@ -448,10 +448,9 @@ async fn a_known_correspondent_protects_later_mail_from_the_same_sender() {
     let lines = String::from_utf8(output.stdout).unwrap();
     let rows: Vec<Value> =
         lines.lines().skip(2).take(3).map(|line| serde_json::from_str(line).unwrap()).collect();
-    for row in rows {
-        assert_eq!(row["mail"]["held"], "known");
-    }
-    assert_eq!(fake.calls.lock().unwrap().len(), 5);
+    let held: Vec<_> = rows.iter().map(|row| &row["mail"]["held"]).collect();
+    assert_eq!(held, [&json!("known"), &Value::Null, &Value::Null]);
+    assert_eq!(fake.calls.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]
