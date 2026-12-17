@@ -247,13 +247,14 @@ impl Gmail {
     ) -> Result<T, GmailError> {
         let url = format!("{}{path}", self.base);
         let request = || self.http.get(&url).query(query).bearer_auth(&self.token);
-        let retry = |status, body: &str| {
-            pace::busy(status) || status == 403 && body.to_lowercase().contains("ratelimitexceeded")
-        };
+        let limited =
+            |status, body: &str| status == 403 && body.to_lowercase().contains("ratelimitexceeded");
+        let retry = |status, body: &str| pace::busy(status) || limited(status, body);
         let sent = pace::send(self.pace, Some(&self.slot), request, retry).await;
         let body = sent.map_err(|stopped| GmailError {
             op,
             status: match stopped {
+                Stopped::Status(status, body) if limited(status, &body) => Some(429),
                 Stopped::Status(status, _) => Some(status),
                 Stopped::Unreachable => None,
             },

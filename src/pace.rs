@@ -36,7 +36,7 @@ impl Default for Pace {
             tries: 6,
             base: Duration::from_secs(1),
             gap: Duration::from_millis(25),
-            patience: Duration::from_secs(45),
+            patience: Duration::from_secs(60),
         }
     }
 }

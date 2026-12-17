@@ -47,6 +47,7 @@ impl From<Failure> for Refusal {
                 Refusal::new("model.unreadable", "The model gave no readable answer.")
             }
             Failure::Crm => Refusal::new("crm.unreadable", "The CRM gave no readable answer."),
+            Failure::Slow => Refusal::new("read.slow", "The read ran out of time."),
         }
     }
 }

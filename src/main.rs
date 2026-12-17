@@ -27,6 +27,13 @@ fn secret(name: &str) -> Result<String, String> {
     }
 }
 
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "Could not start".to_owned())
+}
+
 fn clef(http: reqwest::Client) -> Result<Clef, String> {
     Ok(Clef {
         http,
@@ -38,7 +45,7 @@ fn clef(http: reqwest::Client) -> Result<Clef, String> {
 }
 
 fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, String> {
-    let http = reqwest::Client::new();
+    let http = client()?;
     Ok(Mailbox {
         gmail: Gmail {
             http: http.clone(),
@@ -88,7 +95,7 @@ fn output(value: impl Serialize) -> Result<(), String> {
 
 async fn decide() -> Result<(), String> {
     let Decide { config, mails, ask } = input()?;
-    let client = ask.then(|| clef(reqwest::Client::new())).transpose()?;
+    let client = if ask { Some(clef(client()?)?) } else { None };
     let rows = replay(&config, mails, client.as_ref()).await.map_err(|e| e.reason())?;
     output(Review::new(config, rows, 0))
 }

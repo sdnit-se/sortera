@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use futures_util::stream::FuturesOrdered;
@@ -8,6 +7,7 @@ use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::time::{Instant, timeout_at};
 
 use crate::clef::{Clef, ClefError};
 use crate::domain::{
@@ -31,6 +31,7 @@ pub enum Failure {
     Gmail(GmailError),
     Clef(ClefError),
     Crm,
+    Slow,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -190,7 +191,14 @@ async fn gather<T>(
                 _ => break,
             }
         }
-        match running.next().await {
+        let next = match until {
+            Some(until) => match timeout_at(until, running.next()).await {
+                Ok(next) => next,
+                Err(_) => break,
+            },
+            None => running.next().await,
+        };
+        match next {
             Some(Ok(value)) => {
                 done.push(value);
                 in_a_row = 0;
@@ -218,10 +226,14 @@ pub async fn preview(
     config: &Config,
     limit: usize,
 ) -> Result<(Vec<Previewed>, usize), Failure> {
+    let started = Instant::now();
     let me = mailbox.gmail.me().await.map_err(Failure::Gmail)?;
     let ids = mailbox.gmail.recent(limit).await.map_err(Failure::Gmail)?;
     let listed = ids.len();
-    let mails = classify(mailbox, config, &me, ids, false).await?;
+    let mails = classify(mailbox, config, &me, ids, Some(started)).await?;
+    if mails.is_empty() && listed > 0 {
+        return Err(Failure::Slow);
+    }
     let unread = listed - mails.len();
     Ok((mails, unread))
 }
@@ -233,7 +245,7 @@ pub async fn arrivals(
 ) -> Result<(Vec<Previewed>, String), Failure> {
     let me = mailbox.gmail.me().await.map_err(Failure::Gmail)?;
     let (ids, cursor) = mailbox.gmail.arrivals(since).await.map_err(Failure::Gmail)?;
-    let mails = classify(mailbox, config, &me, ids, true).await?;
+    let mails = classify(mailbox, config, &me, ids, None).await?;
     Ok((mails, cursor))
 }
 
@@ -242,13 +254,15 @@ async fn classify(
     config: &Config,
     me: &str,
     ids: Vec<String>,
-    inbox_only: bool,
+    preview_from: Option<Instant>,
 ) -> Result<Vec<Previewed>, Failure> {
     let Mailbox { gmail, clef, crm } = mailbox;
-    let until = (!inbox_only).then(|| Instant::now() + gmail.pace.patience);
+    let inbox_only = preview_from.is_none();
+    let until = preview_from.map(|started| started + gmail.pace.patience);
     let read = stream::iter(ids)
         .map(|id| async move { gmail.mail(&id, me, inbox_only).await.map_err(Failure::Gmail) });
-    let mails: Vec<Mail> = gather(read, until).await?.into_iter().flatten().collect();
+    let halfway = preview_from.map(|started| started + gmail.pace.patience / 2);
+    let mails: Vec<Mail> = gather(read, halfway).await?.into_iter().flatten().collect();
     if mails.is_empty() {
         return Ok(vec![]);
     }

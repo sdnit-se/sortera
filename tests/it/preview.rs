@@ -285,7 +285,7 @@ fn every_reason_a_log_may_hold_is_a_fixed_code_and_a_plain_sentence() {
     use ClefError::{AllowanceUsedUp, RateLimited, Refused, Unreachable, Unreadable};
     let gmail = |status| Failure::Gmail(GmailError { op: "get", status });
     let model = [AllowanceUsedUp, RateLimited, Refused(400), Unreachable, Unreadable];
-    let failures = [gmail(Some(403)), gmail(None), Failure::Crm].into_iter();
+    let failures = [gmail(Some(403)), gmail(None), Failure::Crm, Failure::Slow].into_iter();
     for failure in failures.chain(model.into_iter().map(Failure::Clef)) {
         let reason = failure.reason();
         let (code, sentence) = reason.split_once(": ").unwrap();
@@ -369,9 +369,9 @@ async fn five_failures_in_a_row_stop_new_work_but_keep_every_mail_already_answer
     }
 }
 
-#[tokio::test]
-async fn a_preview_that_runs_out_of_time_returns_what_it_has() {
-    let mut fake = Fake::new(copies("k2", 40));
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_preview_that_runs_out_of_time_returns_what_it_has_and_never_an_empty_list() {
+    let mut fake = Fake::new(copies("k2", 60));
     let usual = fake.script.clone();
     fake.script = std::sync::Arc::new(move |asked| {
         std::thread::sleep(std::time::Duration::from_millis(30));
@@ -379,10 +379,16 @@ async fn a_preview_that_runs_out_of_time_returns_what_it_has() {
     });
     let url = fake.clone().serve().await;
     let mut mailbox = mailbox(&url);
-    mailbox.gmail.pace.patience = std::time::Duration::from_millis(300);
-    let (mails, unread) = preview(&mailbox, &Config::default(), 40).await.unwrap();
-    assert!(unread > 0, "{} read", mails.len());
-    assert_eq!(mails.len() + unread, 40);
+    mailbox.gmail.pace.patience = std::time::Duration::from_millis(250);
+    let started = std::time::Instant::now();
+    match preview(&mailbox, &Config::default(), 60).await {
+        Ok((mails, unread)) => {
+            assert!(!mails.is_empty() && unread > 0, "{} read, {unread} left", mails.len());
+            assert_eq!(mails.len() + unread, 60);
+        }
+        Err(failure) => assert_eq!(failure, Failure::Slow),
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(1500));
 }
 
 #[tokio::test]
@@ -400,4 +406,22 @@ async fn a_wait_longer_than_we_can_afford_is_not_started() {
         sortera::pace::send(pace, None, || http.get(&url), |status, _| status == 429).await;
     assert_eq!(answer, Err(sortera::pace::Stopped::Status(429, String::new())));
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn a_preview_that_decides_nothing_in_time_fails_instead_of_showing_an_empty_list() {
+    let fake = Fake::new(copies("k2", 3));
+    let url = fake.clone().serve().await;
+    let mut mailbox = mailbox(&url);
+    mailbox.gmail.pace.patience = std::time::Duration::ZERO;
+    let failure = preview(&mailbox, &Config::default(), 3).await.unwrap_err();
+    assert_eq!(failure, Failure::Slow);
+}
+
+#[tokio::test]
+async fn a_rate_limit_gmail_never_lifts_is_reported_as_too_many_requests_not_as_a_refusal() {
+    let fake = only("k5");
+    fake.slow_down.store(100, std::sync::atomic::Ordering::SeqCst);
+    let failure = run(&fake, &Config::default()).await.unwrap_err();
+    assert_eq!(failure, Failure::Gmail(GmailError { op: "get", status: Some(429) }));
 }
