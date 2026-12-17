@@ -194,7 +194,8 @@ struct Known {
 impl Crm {
     async fn facts(&self, addresses: &[&str]) -> Result<HashMap<String, Facts>, Failure> {
         if let Some(known) = &self.known {
-            return Ok(known.clone());
+            let hit = |a: &&str| Some(((*a).to_owned(), known.get(*a)?.clone()));
+            return Ok(addresses.iter().filter_map(hit).collect());
         }
         let Some(url) = &self.url else {
             return Ok(HashMap::new());
