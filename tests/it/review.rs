@@ -504,3 +504,65 @@ async fn the_stream_retries_a_stalled_request_every_twenty_seconds_and_finishes_
     assert!(String::from_utf8_lossy(&failed.stderr).contains("read.slow"));
     assert_eq!(empty.asked.lock().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn a_refresh_rechecks_negative_and_unchecked_senders_before_moving_mail() {
+    let source = fixtures("people").into_iter().find(|f| f.written).unwrap();
+    let make = |id: &str, written: bool, starred: bool| crate::fake::Fixture {
+        id: id.into(),
+        written,
+        labels: Some(if starred {
+            vec!["INBOX".into(), "STARRED".into()]
+        } else {
+            vec!["INBOX".into()]
+        }),
+        headers: Default::default(),
+        ..source.clone()
+    };
+    let server = |mail| {
+        Fake::new(mail).script(|body| (200, answers(body, "vendor", "newsletter", [0.02; 3])))
+    };
+    let searches = |fake: &Fake| {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.search.as_deref().is_some_and(|q| q.starts_with("in:sent to:")))
+            .count()
+    };
+    for (starred, new_mail) in [(false, false), (false, true), (true, false)] {
+        let first = server(vec![make("earlier", starred, starred)]);
+        let mut input = json!({"account":ME,"accessToken":"fake","config":{"labels":[
+            {"key":"nyhetsbrev","name":"News","on":true,"action":"skipInbox"}
+        ]}});
+        let original = run(&first.clone().serve().await, "review", input.clone()).await;
+        assert_eq!(original["mails"][0]["skipsInbox"], !starred);
+        assert_eq!(searches(&first), usize::from(!starred));
+        let evidence = &original["mails"][0]["evidence"];
+        let mut answer = json!({"model":evidence["model"],"seen":evidence["seen"],"answers":{}});
+        if !starred {
+            answer["wrote"] = json!(false);
+        }
+        input["known"] = json!({"earlier":answer});
+        input["stream"] = json!(true);
+        let mut mails = vec![make("earlier", true, false)];
+        if new_mail {
+            mails.push(make("later", true, false));
+        }
+        let second = server(mails);
+        let result = invoke(&second.clone().serve().await, "review", input).await;
+        assert!(result.status.success());
+        let output = String::from_utf8(result.stdout).unwrap();
+        let rows: Vec<Value> = output
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).unwrap().get("mail").cloned())
+            .collect();
+        assert_eq!(rows.len(), second.fixtures.len());
+        assert_eq!(searches(&second), 1);
+        assert_eq!(second.asked.lock().unwrap().len(), usize::from(new_mail));
+        for row in rows {
+            assert_eq!(row["skipsInbox"], false);
+            assert_eq!(row["held"], "known");
+        }
+    }
+}

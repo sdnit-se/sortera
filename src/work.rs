@@ -183,6 +183,7 @@ struct Answer {
     model: Model,
     seen: Seen,
     answers: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
     wrote: bool,
 }
 
@@ -340,18 +341,15 @@ async fn classify(
             Some(seen) => (settled.who.map_or(seen, |who| Seen { who, p_who: 1.0, ..seen }), 0),
             None => clef.ask(config.model, &mail, &facts, settled).await.map_err(Failure::Clef)?,
         };
-        let mut evidence =
-            Evidence { mail, facts, model: config.model, seen, answers: Default::default() };
+        let wrote = answer.as_ref().is_some_and(|a| a.wrote);
+        let answers = answer.map(|a| a.answers).unwrap_or_default();
+        let mut evidence = Evidence { mail, facts, model: config.model, seen, answers };
         let from = evidence.mail.from_address.clone();
         let lookups = || written.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(Answer { answers, wrote, .. }) = answer {
-            evidence.answers = answers;
-            let mut entries = lookups();
-            if wrote || !entries.contains_key(&from) {
-                entries.insert(from.clone(), std::future::ready(Ok(wrote)).boxed().shared());
-            }
+        if wrote {
+            lookups().insert(from.clone(), std::future::ready(Ok(true)).boxed().shared());
         }
-        let reuse = cached.is_some() && evidence.facts.sender == Sender::Unknown;
+        let reuse = wrote && evidence.facts.sender == Sender::Unknown;
         if reuse || !evidence.mail.signals.bulk() && decide(potential, &evidence).skips_inbox {
             let lookup = lookups()
                 .entry(from.clone())
