@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -272,4 +273,65 @@ async fn a_mail_without_a_readable_sender_gets_its_labels_and_stays_in_the_inbox
         !fake.calls.lock().unwrap().iter().any(looked_up),
         "no sent-mail lookup without a sender"
     );
+}
+
+fn refuse(_: &Value) -> (u16, Value) {
+    (400, json!({ "success": false }))
+}
+
+#[tokio::test]
+async fn a_preview_leaves_out_a_mail_it_cannot_read_or_get_answered_and_says_how_many() {
+    let mut fake = Fake::new(fixtures("first"));
+    fake.gone = vec!["vanished".to_owned()];
+    let (usual, unanswered) = (fake.script.clone(), fake.fixtures[1].clone());
+    let subject = unanswered.subject.clone();
+    fake.script = Arc::new(move |asked| {
+        if asked["state"]["subject"] == subject.as_str() { refuse(asked) } else { usual(asked) }
+    });
+    let url = fake.clone().serve().await;
+    let input = json!({"account": ME, "accessToken": "fake", "limit": 200});
+    let result = invoke(&url, "review", input).await;
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["unread"], 2);
+    let ids: Vec<_> = data["mails"].as_array().unwrap().iter().map(|mail| &mail["id"]).collect();
+    assert_eq!(ids.len(), fake.fixtures.len() - 1);
+    assert!(!ids.contains(&&json!("vanished")) && !ids.contains(&&json!(unanswered.id)));
+    let log = String::from_utf8_lossy(&result.stderr);
+    assert!(log.contains("gmail.refused: Gmail answered 404 to get."), "{log}");
+    assert!(log.contains("model.refused: The model answered 400."), "{log}");
+    assert!(!log.contains(&unanswered.subject));
+}
+
+#[tokio::test]
+async fn a_preview_where_nothing_can_be_answered_stops_after_five_mails_and_names_the_cause() {
+    let customer = fixtures("first").into_iter().find(|f| f.id == "k2").unwrap();
+    let customers =
+        (0..60).map(|n| crate::fake::Fixture { id: format!("k{n}"), ..customer.clone() }).collect();
+    let fake = Fake::new(customers).script(refuse);
+    let url = fake.clone().serve().await;
+    let result = invoke(&url, "review", json!({"account": ME, "accessToken": "fake"})).await;
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    let log = String::from_utf8_lossy(&result.stderr);
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["fields"]["reason"], "model.refused: The model answered 400.");
+    assert!(fake.asked.lock().unwrap().len() < 30);
+}
+
+#[tokio::test]
+async fn new_arrivals_are_all_decided_or_the_run_fails_and_nothing_is_passed_over() {
+    let customer = fixtures("first").into_iter().find(|f| f.id == "k2").unwrap();
+    let unanswered = crate::fake::Fixture { id: "archived".to_owned(), ..customer };
+    let subject = unanswered.subject.clone();
+    let mut fake = Fake::new(vec![news(), unanswered]);
+    let usual = fake.script.clone();
+    fake.script = Arc::new(move |asked| {
+        if asked["state"]["subject"] == subject.as_str() { refuse(asked) } else { usual(asked) }
+    });
+    let url = fake.clone().serve().await;
+    let input = json!({"account": ME, "accessToken": "fake", "since": "10"});
+    let result = invoke(&url, "review", input).await;
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
 }

@@ -6,7 +6,6 @@ use sortera::api::operations;
 use sortera::clef::{CLOUDFLARE, Clef};
 use sortera::domain::{Config, Evidence};
 use sortera::gmail::{GOOGLE, Gmail};
-use sortera::ops::Refusal;
 use sortera::pace::Pace;
 use sortera::work::{Crm, Mailbox, Review, arrivals, preview, replay};
 use tracing::Level;
@@ -28,6 +27,13 @@ fn secret(name: &str) -> Result<String, String> {
     }
 }
 
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "Could not start".to_owned())
+}
+
 fn clef(http: reqwest::Client) -> Result<Clef, String> {
     Ok(Clef {
         http,
@@ -39,7 +45,7 @@ fn clef(http: reqwest::Client) -> Result<Clef, String> {
 }
 
 fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, String> {
-    let http = reqwest::Client::new();
+    let http = client()?;
     Ok(Mailbox {
         gmail: Gmail {
             http: http.clone(),
@@ -47,6 +53,7 @@ fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, S
             token,
             expected_account,
             pace: Pace::default(),
+            slot: Default::default(),
         },
         clef: clef(http.clone())?,
         crm: Crm { http, url: variable("SCOPE_CONTEXT_URL") },
@@ -88,9 +95,9 @@ fn output(value: impl Serialize) -> Result<(), String> {
 
 async fn decide() -> Result<(), String> {
     let Decide { config, mails, ask } = input()?;
-    let client = ask.then(|| clef(reqwest::Client::new())).transpose()?;
-    let rows = replay(&config, mails, client.as_ref()).await.map_err(|e| Refusal::from(e).code)?;
-    output(Review::new(config, rows))
+    let client = if ask { Some(clef(client()?)?) } else { None };
+    let rows = replay(&config, mails, client.as_ref()).await.map_err(|e| e.reason())?;
+    output(Review::new(config, rows, 0))
 }
 
 async fn review() -> Result<(), String> {
@@ -100,8 +107,7 @@ async fn review() -> Result<(), String> {
         if since.is_empty() || !since.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err("Invalid history cursor".to_owned());
         }
-        let (mails, cursor) =
-            arrivals(&mailbox, &config, &since).await.map_err(|e| Refusal::from(e).code)?;
+        let (mails, cursor) = arrivals(&mailbox, &config, &since).await.map_err(|e| e.reason())?;
         let decisions: Vec<_> = mails
             .into_iter()
             .map(|m| {
@@ -116,8 +122,8 @@ async fn review() -> Result<(), String> {
     if !(1..=200).contains(&limit) {
         return Err("limit must be 1 to 200.".to_owned());
     }
-    let mails = preview(&mailbox, &config, limit).await.map_err(|e| Refusal::from(e).code)?;
-    output(Review::new(config, mails))
+    let (mails, unread) = preview(&mailbox, &config, limit).await.map_err(|e| e.reason())?;
+    output(Review::new(config, mails, unread))
 }
 
 async fn serve() -> Result<(), String> {

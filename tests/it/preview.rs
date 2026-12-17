@@ -1,13 +1,14 @@
 use serde_json::{Value, json};
 use sortera::clef::ClefError;
 use sortera::domain::{Config, Held, Model};
+use sortera::gmail::GmailError;
 use sortera::work::{Failure, Previewed, preview};
 
 use crate::fake::{Fake, answers, fixtures, mailbox, own};
 
 async fn run(fake: &Fake, config: &Config) -> Result<Vec<Previewed>, Failure> {
     let url = fake.clone().serve().await;
-    preview(&mailbox(&url), config, fake.fixtures.len()).await
+    preview(&mailbox(&url), config, fake.fixtures.len()).await.map(|(mails, _)| mails)
 }
 
 fn only(id: &str) -> Fake {
@@ -277,4 +278,150 @@ async fn mail_from_an_address_the_reader_wrote_to_never_leaves_the_inbox() {
     }
     let stranger = mails.iter().find(|mail| mail.id == "s03").unwrap();
     assert!(stranger.decision.skips_inbox);
+}
+
+#[test]
+fn every_reason_a_log_may_hold_is_a_fixed_code_and_a_plain_sentence() {
+    use ClefError::{AllowanceUsedUp, RateLimited, Refused, Unreachable, Unreadable};
+    let gmail = |status| Failure::Gmail(GmailError { op: "get", status });
+    let model = [AllowanceUsedUp, RateLimited, Refused(400), Unreachable, Unreadable];
+    let failures = [gmail(Some(403)), gmail(None), Failure::Crm, Failure::Slow].into_iter();
+    for failure in failures.chain(model.into_iter().map(Failure::Clef)) {
+        let reason = failure.reason();
+        let (code, sentence) = reason.split_once(": ").unwrap();
+        assert!(code.chars().all(|c| c.is_ascii_lowercase() || "._".contains(c)), "{reason}");
+        assert!(sentence.len() <= 120, "{reason}");
+        assert!(
+            sentence.chars().all(|c| c.is_ascii_alphanumeric() || " .,'".contains(c)),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn gmail_asking_us_to_slow_down_is_waited_out_and_the_mail_is_still_read() {
+    let fake = only("k5");
+    fake.slow_down.store(2, std::sync::atomic::Ordering::SeqCst);
+    let mails = run(&fake, &Config::default()).await.unwrap();
+    assert_eq!(mails.len(), 1);
+    let gets = fake.calls.lock().unwrap().iter().filter(|call| call.format.is_some()).count();
+    assert_eq!(gets, 3);
+}
+
+fn copies(id: &str, count: usize) -> Vec<crate::fake::Fixture> {
+    let one = fixtures("first").into_iter().find(|fixture| fixture.id == id).unwrap();
+    (0..count)
+        .map(|n| crate::fake::Fixture {
+            id: format!("{id}-{n}"),
+            subject: format!("{} {n}", one.subject),
+            ..one.clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn gmail_requests_keep_their_distance_on_every_attempt() {
+    let fake = Fake::new(copies("k2", 6));
+    fake.slow_down.store(6, std::sync::atomic::Ordering::SeqCst);
+    let url = fake.clone().serve().await;
+    let mut mailbox = mailbox(&url);
+    mailbox.gmail.pace.gap = std::time::Duration::from_millis(20);
+    let started = std::time::Instant::now();
+    let (mails, unread) = preview(&mailbox, &Config::default(), 6).await.unwrap();
+    assert_eq!((mails.len(), unread), (6, 0));
+    let calls = fake.calls.lock().unwrap().len() as u32;
+    assert!(calls >= 14);
+    assert!(started.elapsed() >= mailbox.gmail.pace.gap * (calls - 1));
+}
+
+#[tokio::test]
+async fn one_sender_is_looked_up_in_sent_mail_once_however_many_mails_arrive_together() {
+    let mut news = copies("n2", 16);
+    news.iter_mut().for_each(|fixture| fixture.headers.clear());
+    let fake = Fake::new(news);
+    let mails = run(&fake, &Config::archive_preview()).await.unwrap();
+    assert!(mails.iter().all(|mail| mail.decision.skips_inbox));
+    let calls = fake.calls.lock().unwrap();
+    let sent = |call: &&crate::fake::Call| {
+        call.search.as_deref().is_some_and(|q| q.starts_with("in:sent to:"))
+    };
+    assert_eq!(calls.iter().filter(sent).count(), 1);
+}
+
+#[tokio::test]
+async fn five_failures_in_a_row_stop_new_work_but_keep_every_mail_already_answered() {
+    for failing in [0..5, 1..6] {
+        let mut fake = Fake::new(copies("k2", 16));
+        let usual = fake.script.clone();
+        let refused: Vec<String> =
+            fake.fixtures[failing].iter().map(|fixture| fixture.subject.clone()).collect();
+        fake.script = std::sync::Arc::new(move |asked| {
+            let subject = asked["state"]["subject"].as_str().unwrap_or_default();
+            if refused.iter().any(|it| it == subject) {
+                (400, json!({ "success": false }))
+            } else {
+                usual(asked)
+            }
+        });
+        let url = fake.clone().serve().await;
+        let (mails, unread) = preview(&mailbox(&url), &Config::default(), 16).await.unwrap();
+        assert_eq!((mails.len(), unread), (11, 5));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_preview_that_runs_out_of_time_returns_what_it_has_and_never_an_empty_list() {
+    let mut fake = Fake::new(copies("k2", 60));
+    let usual = fake.script.clone();
+    fake.script = std::sync::Arc::new(move |asked| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        usual(asked)
+    });
+    let url = fake.clone().serve().await;
+    let mut mailbox = mailbox(&url);
+    mailbox.gmail.pace.patience = std::time::Duration::from_millis(250);
+    let started = std::time::Instant::now();
+    match preview(&mailbox, &Config::default(), 60).await {
+        Ok((mails, unread)) => {
+            assert!(!mails.is_empty() && unread > 0, "{} read, {unread} left", mails.len());
+            assert_eq!(mails.len() + unread, 60);
+        }
+        Err(failure) => assert_eq!(failure, Failure::Slow),
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+}
+
+#[tokio::test]
+async fn a_wait_longer_than_we_can_afford_is_not_started() {
+    use axum::http::{StatusCode, header::RETRY_AFTER};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let later = || async { (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER, "120")]) };
+    let router = axum::Router::new().route("/", axum::routing::get(later));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::new();
+    let started = std::time::Instant::now();
+    let pace = sortera::pace::Pace::default();
+    let answer =
+        sortera::pace::send(pace, None, || http.get(&url), |status, _| status == 429).await;
+    assert_eq!(answer, Err(sortera::pace::Stopped::Status(429, String::new())));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn a_preview_that_decides_nothing_in_time_fails_instead_of_showing_an_empty_list() {
+    let fake = Fake::new(copies("k2", 3));
+    let url = fake.clone().serve().await;
+    let mut mailbox = mailbox(&url);
+    mailbox.gmail.pace.patience = std::time::Duration::ZERO;
+    let failure = preview(&mailbox, &Config::default(), 3).await.unwrap_err();
+    assert_eq!(failure, Failure::Slow);
+}
+
+#[tokio::test]
+async fn a_rate_limit_gmail_never_lifts_is_reported_as_too_many_requests_not_as_a_refusal() {
+    let fake = only("k5");
+    fake.slow_down.store(100, std::sync::atomic::Ordering::SeqCst);
+    let failure = run(&fake, &Config::default()).await.unwrap_err();
+    assert_eq!(failure, Failure::Gmail(GmailError { op: "get", status: Some(429) }));
 }

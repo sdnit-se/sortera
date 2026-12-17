@@ -5,7 +5,7 @@ mod fake;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::{Path, State};
 use axum::routing::post;
@@ -169,7 +169,7 @@ async fn main() {
                 base: proxy.clone(),
                 account: account.clone(),
                 token: "through-the-proxy".into(),
-                pace: Pace { tries: 6, base: Duration::from_secs(1) },
+                pace: Pace::default(),
             };
             if set == "own" {
                 own(&mailbox, *model, &fixtures).await;
@@ -177,7 +177,11 @@ async fn main() {
             }
             let config = Config { model: *model, ..Config::archive_preview() };
             let before = up.calls.lock().unwrap().len();
-            let mails = preview(&mailbox, &config, fixtures.len()).await.expect("preview failed");
+            let read = preview(&mailbox, &config, fixtures.len()).await;
+            std::fs::write(CACHE, serde_json::to_string(&*up.cache.lock().unwrap()).unwrap())
+                .unwrap();
+            let (mails, unread) = read.expect("preview failed");
+            assert_eq!(unread, 0, "a mail was left out, so scores would land on the wrong mail");
             let calls: Vec<(u16, u128)> = up.calls.lock().unwrap()[before..].to_vec();
             let mut right = 0;
             let mut unsure = 0;

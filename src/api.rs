@@ -47,7 +47,15 @@ impl From<Failure> for Refusal {
                 Refusal::new("model.unreadable", "The model gave no readable answer.")
             }
             Failure::Crm => Refusal::new("crm.unreadable", "The CRM gave no readable answer."),
+            Failure::Slow => Refusal::new("read.slow", "The read ran out of time."),
         }
+    }
+}
+
+impl Failure {
+    pub fn reason(&self) -> String {
+        let Refusal { code, sentence } = Refusal::from(self.clone());
+        format!("{code}: {sentence}")
     }
 }
 
@@ -73,8 +81,8 @@ pub fn operations(mailbox: Mailbox) -> Operations<Mailbox> {
                         return Err(Refusal::new("input.invalid", "limit must be 1 to 200."));
                     }
                     let config = input.config.unwrap_or_default();
-                    let mails = preview(&mailbox, &config, limit).await?;
-                    Ok(Review::new(config, mails))
+                    let (mails, unread) = preview(&mailbox, &config, limit).await?;
+                    Ok(Review::new(config, mails, unread))
                 },
             ),
         ]),

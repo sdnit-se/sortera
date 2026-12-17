@@ -1,9 +1,9 @@
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::domain::{Mail, Signals, ToMe};
-use crate::pace::{self, Pace, Stopped};
+use crate::pace::{self, Pace, Slot, Stopped};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GmailError {
     pub op: &'static str,
     pub status: Option<u16>,
@@ -15,6 +15,7 @@ pub struct Gmail {
     pub token: String,
     pub expected_account: Option<String>,
     pub pace: Pace,
+    pub slot: Slot,
 }
 
 pub const GOOGLE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -246,14 +247,18 @@ impl Gmail {
     ) -> Result<T, GmailError> {
         let url = format!("{}{path}", self.base);
         let request = || self.http.get(&url).query(query).bearer_auth(&self.token);
-        let body =
-            pace::send(self.pace, request, |_, _| false).await.map_err(|stopped| GmailError {
-                op,
-                status: match stopped {
-                    Stopped::Status(status, _) => Some(status),
-                    Stopped::Unreachable => None,
-                },
-            })?;
+        let limited =
+            |status, body: &str| status == 403 && body.to_lowercase().contains("ratelimitexceeded");
+        let retry = |status, body: &str| pace::busy(status) || limited(status, body);
+        let sent = pace::send(self.pace, Some(&self.slot), request, retry).await;
+        let body = sent.map_err(|stopped| GmailError {
+            op,
+            status: match stopped {
+                Stopped::Status(status, body) if limited(status, &body) => Some(429),
+                Stopped::Status(status, _) => Some(status),
+                Stopped::Unreachable => None,
+            },
+        })?;
         serde_json::from_str(&body).map_err(|_| GmailError { op, status: None })
     }
 
