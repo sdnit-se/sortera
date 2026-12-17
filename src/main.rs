@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sortera::api::operations;
 use sortera::clef::{CLOUDFLARE, Clef};
-use sortera::domain::{Config, Evidence};
+use sortera::domain::{Config, Evidence, Facts, Sender};
 use sortera::gmail::{GOOGLE, Gmail};
 use sortera::pace::Pace;
 use sortera::work::{Crm, Mailbox, Options, Review, arrivals, read, replay};
@@ -55,12 +56,16 @@ fn gmail(http: reqwest::Client, token: String, expected_account: Option<String>)
     }
 }
 
-fn mailbox(token: String, expected_account: Option<String>) -> Result<Mailbox, String> {
+fn mailbox(
+    token: String,
+    expected_account: Option<String>,
+    known: Option<HashMap<String, Facts>>,
+) -> Result<Mailbox, String> {
     let http = client()?;
     Ok(Mailbox {
         gmail: gmail(http.clone(), token, expected_account),
         clef: clef(http.clone())?,
-        crm: Crm { http, url: variable("SCOPE_CONTEXT_URL") },
+        crm: Crm { http, url: variable("SCOPE_CONTEXT_URL"), known },
     })
 }
 
@@ -71,6 +76,7 @@ struct Read {
     access_token: String,
     since: Option<String>,
     limit: Option<usize>,
+    facts: Option<HashMap<String, Facts>>,
     #[serde(flatten)]
     options: Options,
     #[serde(default)]
@@ -86,6 +92,7 @@ struct Decide {
     ask: bool,
     account: Option<String>,
     access_token: Option<String>,
+    facts: Option<HashMap<String, Facts>>,
 }
 
 fn input<T: serde::de::DeserializeOwned>() -> Result<T, String> {
@@ -103,7 +110,11 @@ fn output(value: impl Serialize) -> Result<(), String> {
 }
 
 async fn decide() -> Result<(), String> {
-    let Decide { config, mails, ask, account, access_token } = input()?;
+    let Decide { config, mut mails, ask, account, access_token, facts } = input()?;
+    for evidence in mails.iter_mut().filter(|it| it.facts.sender == Sender::Unknown) {
+        let known = facts.as_ref().and_then(|facts| facts.get(&evidence.mail.from_address));
+        evidence.facts = known.cloned().unwrap_or_default();
+    }
     let model = if ask { Some(clef(client()?)?) } else { None };
     let sent = match access_token {
         Some(token) => Some(gmail(client()?, token, Some(account.ok_or("Invalid input")?))),
@@ -114,8 +125,8 @@ async fn decide() -> Result<(), String> {
 }
 
 async fn review() -> Result<(), String> {
-    let Read { account, access_token, since, limit, config, options } = input()?;
-    let mailbox = mailbox(access_token, Some(account))?;
+    let Read { account, access_token, since, limit, facts, config, options } = input()?;
+    let mailbox = mailbox(access_token, Some(account), facts)?;
     if let Some(since) = since {
         if since.is_empty() || !since.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err("Invalid history cursor".to_owned());
@@ -143,7 +154,7 @@ async fn review() -> Result<(), String> {
 }
 
 async fn serve() -> Result<(), String> {
-    let operations = operations(mailbox(secret("GMAIL_ACCESS_TOKEN")?, None)?);
+    let operations = operations(mailbox(secret("GMAIL_ACCESS_TOKEN")?, None, None)?);
     if std::env::args().nth(1).as_deref() == Some("schema") {
         println!("{:#}", operations.schema());
         return Ok(());

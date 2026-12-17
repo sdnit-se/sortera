@@ -18,6 +18,7 @@ use crate::gmail::{Gmail, GmailError};
 pub struct Crm {
     pub http: reqwest::Client,
     pub url: Option<String>,
+    pub known: Option<HashMap<String, Facts>>,
 }
 
 pub struct Mailbox {
@@ -192,6 +193,10 @@ struct Known {
 
 impl Crm {
     async fn facts(&self, addresses: &[&str]) -> Result<HashMap<String, Facts>, Failure> {
+        if let Some(known) = &self.known {
+            let hit = |a: &&str| Some(((*a).to_owned(), known.get(*a)?.clone()));
+            return Ok(addresses.iter().filter_map(hit).collect());
+        }
         let Some(url) = &self.url else {
             return Ok(HashMap::new());
         };
@@ -360,7 +365,7 @@ async fn classify(
             .known
             .get(&mail.id)
             .and_then(|v| Answer::deserialize(v).ok())
-            .filter(|a| a.model == config.model);
+            .filter(|a| a.model == config.model && !facts.from_the_caller());
         let settled = settle(&mail, &facts);
         let cached = answer.as_ref().map(|a| a.seen);
         let (seen, tokens) = match settled.decided().or(cached) {

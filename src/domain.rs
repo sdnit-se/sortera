@@ -85,6 +85,7 @@ pub enum Sender {
     Candidate,
     Partner,
     Colleague,
+    Contact,
     Correspondent,
     #[default]
     Unknown,
@@ -95,6 +96,12 @@ pub struct Facts {
     pub sender: Sender,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub company: Option<String>,
+}
+
+impl Facts {
+    pub fn from_the_caller(&self) -> bool {
+        !matches!(self.sender, Sender::Unknown | Sender::Correspondent)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -284,7 +291,7 @@ pub fn settle(mail: &Mail, facts: &Facts) -> Settled {
         Sender::Customer | Sender::Prospect => Some(Who::Customer),
         Sender::Candidate => Some(Who::Candidate),
         Sender::Colleague => Some(Who::Colleague),
-        Sender::Partner | Sender::Correspondent => None,
+        Sender::Partner | Sender::Contact | Sender::Correspondent => None,
         Sender::Unknown if mail.signals.automated || mail.signals.no_reply => Some(Who::Service),
         Sender::Unknown => mail.signals.from_own_domain.then_some(Who::Colleague),
     };

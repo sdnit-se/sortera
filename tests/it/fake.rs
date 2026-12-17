@@ -183,7 +183,7 @@ pub fn mailbox(url: &str) -> Mailbox {
             token: "token".into(),
             pace,
         },
-        crm: Crm { http, url: Some(format!("{url}/scope/context")) },
+        crm: Crm { http, url: Some(format!("{url}/scope/context")), known: None },
     }
 }
 

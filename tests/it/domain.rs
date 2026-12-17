@@ -140,6 +140,7 @@ fn headers_and_the_crm_settle_what_they_can() {
     let plain = mail(Signals::default());
     assert_eq!(settle(&plain, &known(Sender::Customer)).who, Some(Who::Customer));
     assert_eq!(settle(&plain, &known(Sender::Prospect)).who, Some(Who::Customer));
+    assert_eq!(settle(&plain, &known(Sender::Contact)).who, None);
     assert_eq!(settle(&plain, &known(Sender::Candidate)).who, Some(Who::Candidate));
     assert_eq!(settle(&plain, &known(Sender::Colleague)).who, Some(Who::Colleague));
     assert_eq!(settle(&plain, &known(Sender::Partner)).who, None);
@@ -158,9 +159,14 @@ fn headers_and_the_crm_settle_what_they_can() {
 fn bulk_mail_leaves_the_inbox_but_never_from_someone_the_crm_knows_or_in_a_reply() {
     let newsletter = saw(Who::Vendor, What::Newsletter);
     assert_eq!(outcome(BULK, &stranger(), newsletter, false), (Some(Action::SkipInbox), None));
-    for sender in
-        [Sender::Customer, Sender::Prospect, Sender::Candidate, Sender::Partner, Sender::Colleague]
-    {
+    for sender in [
+        Sender::Customer,
+        Sender::Prospect,
+        Sender::Candidate,
+        Sender::Partner,
+        Sender::Colleague,
+        Sender::Contact,
+    ] {
         let facts = Facts { sender, company: None };
         let seen =
             Seen { who: settle(&mail(BULK), &facts).who.unwrap_or(Who::Vendor), ..newsletter };
