@@ -59,6 +59,7 @@ pub struct Fake {
     pub script: Script,
     pub broken: Option<Value>,
     pub gone: Vec<String>,
+    pub delay: Option<String>,
     pub slow_down: Arc<AtomicUsize>,
     pub bare: bool,
     pub calls: Arc<Mutex<Vec<Call>>>,
@@ -129,6 +130,7 @@ impl Fake {
             }),
             broken: None,
             gone: vec![],
+            delay: None,
             slow_down: Arc::default(),
             bare: false,
             calls: Arc::default(),
@@ -290,6 +292,9 @@ async fn gmail(
                 )
             }
             Some(fixture) => {
+                if fake.delay.as_ref() == Some(&fixture.id) {
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                }
                 let body = fake
                     .broken
                     .clone()
@@ -302,6 +307,10 @@ async fn gmail(
 }
 
 async fn clef(State(fake): State<Fake>, Json(asked): Json<Value>) -> (StatusCode, Json<Value>) {
+    if asked["state"]["subject"] == "Wait for the deadline" {
+        fake.asked.lock().unwrap().push(asked);
+        return std::future::pending().await;
+    }
     let (status, body) = (fake.script)(&asked);
     fake.asked.lock().unwrap().push(asked);
     (StatusCode::from_u16(status).unwrap(), Json(body))

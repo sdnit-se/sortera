@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
@@ -6,30 +6,28 @@ use serde_json::{Value, json};
 
 use crate::fake::{Fake, ME, answers, fixtures};
 
+fn start(url: &str, command: &str, input: Value) -> std::process::Child {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sortera"));
+    cmd.env_clear().arg(command);
+    if command == "review" {
+        cmd.env("GMAIL_API_URL", format!("{url}/gmail"));
+    }
+    if command == "review" || input["ask"] == true {
+        cmd.env("CLOUDFLARE_API_URL", format!("{url}/clef"))
+            .env("CLOUDFLARE_ACCOUNT_ID", "account")
+            .env("CLOUDFLARE_API_TOKEN", "fake");
+    }
+    let mut child =
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    write!(child.stdin.take().unwrap(), "{input}").unwrap();
+    child
+}
+
 async fn invoke(url: &str, command: &'static str, input: Value) -> Output {
     let url = url.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sortera"));
-        cmd.env_clear().arg(command);
-        if command == "review" {
-            cmd.env("GMAIL_API_URL", format!("{url}/gmail"));
-        }
-        if command == "review" || input["ask"] == true {
-            cmd.env("CLOUDFLARE_API_URL", format!("{url}/clef"))
-                .env("CLOUDFLARE_ACCOUNT_ID", "account")
-                .env("CLOUDFLARE_API_TOKEN", "fake");
-        }
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        write!(child.stdin.take().unwrap(), "{input}").unwrap();
-        child.wait_with_output().unwrap()
-    })
-    .await
-    .unwrap()
+    tokio::task::spawn_blocking(move || start(&url, command, input).wait_with_output().unwrap())
+        .await
+        .unwrap()
 }
 
 async fn run(url: &str, command: &'static str, input: Value) -> Value {
@@ -334,4 +332,175 @@ async fn new_arrivals_are_all_decided_or_the_run_fails_and_nothing_is_passed_ove
     let result = invoke(&url, "review", input).await;
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn stream_shows_the_first_decision_before_the_slow_last_mail_and_counts_missing_mail() {
+    let mut fake = Fake::new(vec![news(), crate::fake::Fixture { id: "slow".into(), ..news() }]);
+    fake.delay = Some("slow".into());
+    fake.gone = vec!["gone".into()];
+    let url = fake.clone().serve().await;
+    tokio::task::spawn_blocking(move || {
+        let mut child =
+            start(&url, "review", json!({"account":ME,"accessToken":"fake","stream":true}));
+        let mut lines = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+        assert!(lines.next().unwrap()["labels"].is_array());
+        assert_eq!(lines.next().unwrap(), json!({"ids":["n1","slow","gone"]}));
+        assert_eq!(lines.next().unwrap()["mail"]["id"], "n1");
+        assert_eq!(fake.asked.lock().unwrap().len(), 1);
+        assert_eq!(lines.next().unwrap()["mail"]["id"], "slow");
+        assert_eq!(lines.next().unwrap(), json!({"unasked":[],"unread":1}));
+        assert!(lines.next().is_none());
+        assert!(child.wait().unwrap().success());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn known_mail_reuses_only_complete_answers_for_this_model_and_asks_new_descriptions() {
+    let written = fixtures("people").into_iter().find(|f| f.written).unwrap();
+    let id = written.id.clone();
+    let fake = Fake::new(vec![written]).script(|body| {
+        if body["questions"].get("what").is_some() {
+            return (200, answers(body, "vendor", "newsletter", [0.02; 3]));
+        }
+        (200, json!({"result":{"answers":{"label0":{"noul":0.8}},"usage":{"input_tokens":10}}}))
+    });
+    let url = fake.clone().serve().await;
+    let mut input = json!({"account":ME,"accessToken":"fake"});
+    let first = run(&url, "review", input.clone()).await;
+    let e = &first["mails"][0]["evidence"];
+    assert_eq!(e["facts"]["sender"], "correspondent");
+    let known = json!({"model":e["model"],"answers":e["answers"],"seen":e["seen"],"wrote":e["facts"]["sender"]=="correspondent"});
+    input["known"] = json!({id.clone():known});
+    fake.asked.lock().unwrap().clear();
+    fake.calls.lock().unwrap().clear();
+    assert_eq!(run(&url, "review", input.clone()).await, first);
+    assert!(fake.asked.lock().unwrap().is_empty());
+    assert_eq!(fake.calls.lock().unwrap().len(), 3);
+    for invalid in [json!({"model":"clef-flash"}), json!({"wrote":null})] {
+        let mut changed = input.clone();
+        changed["known"][&id].as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+        assert_eq!(run(&url, "review", changed).await, first);
+        assert_eq!(fake.asked.lock().unwrap().pop().unwrap()["model"], "clef");
+    }
+    input["config"] = json!({"labels":[{"key":"project","name":"Project","on":true,"action":"label","ask":"Launch"}]});
+    let changed = run(&url, "review", input).await;
+    assert_eq!(changed["mails"][0]["evidence"]["answers"]["Launch"], 0.8);
+    let asked = fake.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["questions"]["label0"]["criteria"]["true"], "Launch");
+}
+
+#[tokio::test]
+async fn five_failures_end_the_stream_and_the_count_includes_unattempted_mail() {
+    let mut fake = Fake::new(vec![news()]);
+    fake.gone = (0..23).map(|i| i.to_string()).collect();
+    let url = fake.serve().await;
+    let result =
+        invoke(&url, "review", json!({"account":ME,"accessToken":"fake","stream":true})).await;
+    assert!(result.status.success());
+    let lines = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(lines.lines().count(), 4);
+    assert_eq!(
+        serde_json::from_str::<Value>(lines.lines().last().unwrap()).unwrap(),
+        json!({"unasked":[],"unread":23})
+    );
+}
+
+#[tokio::test]
+async fn a_fresh_star_and_header_fact_win_over_known_answers() {
+    let url = Fake::new(vec![news()]).serve().await;
+    let mut input = json!({"account":ME,"accessToken":"fake"});
+    let review = run(&url, "review", input.clone()).await;
+    let e = &review["mails"][0]["evidence"];
+    input["known"] =
+        json!({"n1":{"model":e["model"],"answers":e["answers"],"seen":e["seen"],"wrote":false}});
+    let mut mail = news();
+    mail.labels = Some(vec!["INBOX".into(), "STARRED".into()]);
+    mail.headers.insert("Auto-Submitted".into(), "auto-generated".into());
+    let fake = Fake::new(vec![mail]);
+    let url = fake.clone().serve().await;
+    let result = run(&url, "review", input).await;
+    assert_eq!(result["mails"][0]["held"], "starred");
+    assert_eq!(result["mails"][0]["why"]["who"], "service");
+    assert!(fake.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_known_correspondent_protects_later_mail_from_the_same_sender() {
+    let source = fixtures("people").into_iter().find(|f| f.written).unwrap();
+    let mail = |id: &str| crate::fake::Fixture { id: id.into(), written: false, ..source.clone() };
+    let fake = Fake::new(vec![mail("yes"), mail("no"), mail("new")])
+        .script(|body| (200, answers(body, "vendor", "newsletter", [0.02; 3])));
+    let url = fake.clone().serve().await;
+    let input = json!({"account":ME,"accessToken":"fake","limit":1});
+    let review = run(&url, "review", input).await;
+    let seen = &review["mails"][0]["evidence"]["seen"];
+    let answer = |wrote: bool| json!({"model":"clef","seen":seen,"answers":{},"wrote":wrote});
+    let input = json!({"account":ME,"accessToken":"fake","stream":true,"known":{"yes":answer(true),"no":answer(false)}});
+    fake.calls.lock().unwrap().clear();
+    let output = invoke(&url, "review", input).await;
+    assert!(output.status.success());
+    let lines = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<Value> =
+        lines.lines().skip(2).take(3).map(|line| serde_json::from_str(line).unwrap()).collect();
+    for row in rows {
+        assert_eq!(row["mail"]["held"], "known");
+    }
+    assert_eq!(fake.calls.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn a_failed_stream_prints_no_success_summary() {
+    let fake = Fake::new(vec![news()]).script(refuse);
+    let url = fake.serve().await;
+    let input = json!({"account":ME,"accessToken":"fake","stream":true});
+    let result = invoke(&url, "review", input).await;
+    assert_eq!(result.status.code(), Some(1));
+    let out = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(out.lines().count(), 2);
+    assert!(!out.contains("unread"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("model.refused"));
+}
+
+#[tokio::test]
+#[ignore = "exercises the full minute and real request timeouts of the command"]
+async fn the_stream_retries_a_stalled_request_every_twenty_seconds_and_finishes_at_one_minute() {
+    use std::time::{Duration, Instant};
+    let stalled = crate::fake::Fixture {
+        id: "waiting".into(),
+        subject: "Wait for the deadline".into(),
+        ..news()
+    };
+    let later = crate::fake::Fixture { id: "later".into(), ..news() };
+    let partial = Fake::new(vec![news(), stalled.clone(), later]);
+    let empty = Fake::new(vec![stalled]);
+    let first = partial.clone().serve().await;
+    let second = empty.clone().serve().await;
+    let input = json!({"account":ME,"accessToken":"fake","stream":true});
+    let started = Instant::now();
+    let (kept, failed) = tokio::time::timeout(Duration::from_secs(65), async {
+        tokio::join!(invoke(&first, "review", input.clone()), invoke(&second, "review", input))
+    })
+    .await
+    .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(60));
+    assert!(kept.status.success());
+    let rows: Vec<Value> = String::from_utf8(kept.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[2]["mail"]["id"], "n1");
+    assert_eq!(rows[3]["mail"]["id"], "later");
+    assert_eq!(rows[4], json!({"unasked":[],"unread":1}));
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(String::from_utf8(failed.stdout).unwrap().lines().count(), 2);
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("read.slow"));
+    assert_eq!(empty.asked.lock().unwrap().len(), 3);
 }

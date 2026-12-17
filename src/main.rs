@@ -7,7 +7,7 @@ use sortera::clef::{CLOUDFLARE, Clef};
 use sortera::domain::{Config, Evidence};
 use sortera::gmail::{GOOGLE, Gmail};
 use sortera::pace::Pace;
-use sortera::work::{Crm, Mailbox, Review, arrivals, preview, replay};
+use sortera::work::{Crm, Mailbox, Options, Review, arrivals, read, replay};
 use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -67,6 +67,8 @@ struct Read {
     access_token: String,
     since: Option<String>,
     limit: Option<usize>,
+    #[serde(flatten)]
+    options: Options,
     #[serde(default)]
     config: Config,
 }
@@ -101,7 +103,7 @@ async fn decide() -> Result<(), String> {
 }
 
 async fn review() -> Result<(), String> {
-    let Read { account, access_token, since, limit, config } = input()?;
+    let Read { account, access_token, since, limit, config, options } = input()?;
     let mailbox = mailbox(access_token, Some(account))?;
     if let Some(since) = since {
         if since.is_empty() || !since.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -122,7 +124,10 @@ async fn review() -> Result<(), String> {
     if !(1..=200).contains(&limit) {
         return Err("limit must be 1 to 200.".to_owned());
     }
-    let (mails, unread) = preview(&mailbox, &config, limit).await.map_err(|e| e.reason())?;
+    let (mails, unread) = read(&mailbox, &config, limit, &options).await.map_err(|e| e.reason())?;
+    if options.stream {
+        return Ok(());
+    }
     output(Review::new(config, mails, unread))
 }
 

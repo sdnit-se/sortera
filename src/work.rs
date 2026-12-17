@@ -3,7 +3,7 @@ use std::sync::{Mutex, PoisonError};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use futures_util::stream::FuturesOrdered;
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use futures_util::{Stream, StreamExt, TryFutureExt, TryStreamExt, stream};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -11,7 +11,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::clef::{Clef, ClefError};
 use crate::domain::{
-    Action, Config, Decision, Evidence, Facts, Label, Mail, Sender, decide, settle,
+    Action, Config, Decision, Evidence, Facts, Label, Mail, Model, Seen, Sender, decide, settle,
 };
 use crate::gmail::{Gmail, GmailError};
 
@@ -79,16 +79,18 @@ fn missing(label: &Label, evidence: &Evidence) -> bool {
         && !label.matches(&evidence.mail)
 }
 
+fn unasked(config: &Config, mails: &[Previewed]) -> Vec<String> {
+    let needs = |l: &&Label| mails.iter().any(|mail| missing(l, &mail.evidence));
+    config.labels.iter().filter(needs).map(|l| l.key.clone()).collect()
+}
+
 impl Review {
     pub fn new(config: Config, mails: Vec<Previewed>, unread: usize) -> Self {
-        let mut unasked = vec![];
+        let unasked = unasked(&config, &mails);
         let labels = config
             .labels
             .into_iter()
             .map(|l| {
-                if mails.iter().any(|m| missing(&l, &m.evidence)) {
-                    unasked.push(l.key.clone());
-                }
                 let default = l.built_in();
                 Applied {
                     own: default.is_none(),
@@ -176,9 +178,36 @@ impl Crm {
 const AT_ONCE: usize = 16;
 const GIVE_UP_AFTER: usize = 5;
 
+#[derive(Deserialize)]
+struct Answer {
+    model: Model,
+    seen: Seen,
+    answers: std::collections::BTreeMap<String, f64>,
+    wrote: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub stream: bool,
+    known: HashMap<String, serde_json::Value>,
+}
+
+async fn by<T>(
+    until: Option<Instant>,
+    task: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    match until {
+        Some(end) if Instant::now() >= end => Err(Failure::Slow),
+        Some(end) => timeout_at(end, task).await.unwrap_or(Err(Failure::Slow)),
+        None => task.await,
+    }
+}
+
 async fn gather<T>(
     tasks: impl Stream<Item = impl Future<Output = Result<T, Failure>>>,
     until: Option<Instant>,
+    emit: impl Fn(&T),
 ) -> Result<Vec<T>, Failure> {
     let mut tasks = std::pin::pin!(tasks.fuse());
     let mut running = FuturesOrdered::new();
@@ -187,19 +216,13 @@ async fn gather<T>(
         while !stop && running.len() < AT_ONCE {
             stop = until.is_some_and(|until| Instant::now() > until);
             match tasks.next().await {
-                Some(task) if !stop => running.push_back(task),
+                Some(task) if !stop => running.push_back(by(until, task)),
                 _ => break,
             }
         }
-        let next = match until {
-            Some(until) => match timeout_at(until, running.next()).await {
-                Ok(next) => next,
-                Err(_) => break,
-            },
-            None => running.next().await,
-        };
-        match next {
+        match running.next().await {
             Some(Ok(value)) => {
+                emit(&value);
                 done.push(value);
                 in_a_row = 0;
             }
@@ -226,15 +249,34 @@ pub async fn preview(
     config: &Config,
     limit: usize,
 ) -> Result<(Vec<Previewed>, usize), Failure> {
+    read(mailbox, config, limit, &Options::default()).await
+}
+
+pub async fn read(
+    mailbox: &Mailbox,
+    config: &Config,
+    limit: usize,
+    options: &Options,
+) -> Result<(Vec<Previewed>, usize), Failure> {
     let started = Instant::now();
-    let me = mailbox.gmail.me().await.map_err(Failure::Gmail)?;
-    let ids = mailbox.gmail.recent(limit).await.map_err(Failure::Gmail)?;
+    let halfway = Some(started + mailbox.gmail.pace.patience / 2);
+    let me = by(halfway, mailbox.gmail.me().map_err(Failure::Gmail)).await?;
+    if options.stream {
+        println!("{}", json!({"labels": Review::new(config.clone(), vec![], 0).labels}));
+    }
+    let ids = by(halfway, mailbox.gmail.recent(limit).map_err(Failure::Gmail)).await?;
     let listed = ids.len();
-    let mails = classify(mailbox, config, &me, ids, Some(started)).await?;
+    if options.stream {
+        println!("{}", json!({"ids": ids}));
+    }
+    let mails = classify(mailbox, config, &me, ids, Some(started), options).await?;
     if mails.is_empty() && listed > 0 {
         return Err(Failure::Slow);
     }
     let unread = listed - mails.len();
+    if options.stream {
+        println!("{}", json!({"unasked": unasked(config, &mails), "unread": unread}));
+    }
     Ok((mails, unread))
 }
 
@@ -245,7 +287,7 @@ pub async fn arrivals(
 ) -> Result<(Vec<Previewed>, String), Failure> {
     let me = mailbox.gmail.me().await.map_err(Failure::Gmail)?;
     let (ids, cursor) = mailbox.gmail.arrivals(since).await.map_err(Failure::Gmail)?;
-    let mails = classify(mailbox, config, &me, ids, None).await?;
+    let mails = classify(mailbox, config, &me, ids, None, &Options::default()).await?;
     Ok((mails, cursor))
 }
 
@@ -255,6 +297,7 @@ async fn classify(
     me: &str,
     ids: Vec<String>,
     preview_from: Option<Instant>,
+    options: &Options,
 ) -> Result<Vec<Previewed>, Failure> {
     let Mailbox { gmail, clef, crm } = mailbox;
     let inbox_only = preview_from.is_none();
@@ -262,37 +305,70 @@ async fn classify(
     let read = stream::iter(ids)
         .map(|id| async move { gmail.mail(&id, me, inbox_only).await.map_err(Failure::Gmail) });
     let halfway = preview_from.map(|started| started + gmail.pace.patience / 2);
-    let mails: Vec<Mail> = gather(read, halfway).await?.into_iter().flatten().collect();
-    if mails.is_empty() {
-        return Ok(vec![]);
-    }
-    let senders: Vec<_> = mails.iter().map(|mail| mail.from_address.as_str()).collect();
-    let known = &crm.facts(&senders).await?;
+    let mut known = HashMap::new();
+    let mails = if options.stream {
+        read.map(|task| by(halfway, task).boxed()).boxed()
+    } else {
+        let mails: Vec<Mail> = gather(read, halfway, |_| {}).await?.into_iter().flatten().collect();
+        if mails.is_empty() {
+            return Ok(vec![]);
+        }
+        let senders: Vec<_> = mails.iter().map(|mail| mail.from_address.as_str()).collect();
+        known = by(until, crm.facts(&senders)).await?;
+        stream::iter(mails).map(|mail| std::future::ready(Ok(Some(mail))).boxed()).boxed()
+    };
+    let known = &known;
     let potential = &Config::archive_preview();
     type Lookup<'a> = Shared<BoxFuture<'a, Result<bool, GmailError>>>;
     let written = &Mutex::new(HashMap::<String, Lookup>::new());
-    let decided = stream::iter(mails).map(|mail| async move {
-        let facts = known.get(&mail.from_address).cloned().unwrap_or_default();
+    let decided = mails.map(|read| async move {
+        let mail = read.await?.ok_or(Failure::Slow)?;
+        let facts = if options.stream {
+            crm.facts(&[&mail.from_address]).await?.remove(&mail.from_address)
+        } else {
+            known.get(&mail.from_address).cloned()
+        }
+        .unwrap_or_default();
+        let answer = options
+            .known
+            .get(&mail.id)
+            .and_then(|v| Answer::deserialize(v).ok())
+            .filter(|a| a.model == config.model);
         let settled = settle(&mail, &facts);
-        let (seen, tokens) = match settled.decided() {
-            Some(seen) => (seen, 0),
+        let cached = answer.as_ref().map(|a| a.seen);
+        let (seen, tokens) = match settled.decided().or(cached) {
+            Some(seen) => (settled.who.map_or(seen, |who| Seen { who, p_who: 1.0, ..seen }), 0),
             None => clef.ask(config.model, &mail, &facts, settled).await.map_err(Failure::Clef)?,
         };
         let mut evidence =
             Evidence { mail, facts, model: config.model, seen, answers: Default::default() };
-        if !evidence.mail.signals.bulk() && decide(potential, &evidence).skips_inbox {
-            let from = evidence.mail.from_address.clone();
-            let lookup = written
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+        let from = evidence.mail.from_address.clone();
+        let lookups = || written.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Answer { answers, wrote, .. }) = answer {
+            evidence.answers = answers;
+            let mut entries = lookups();
+            if wrote || !entries.contains_key(&from) {
+                entries.insert(from.clone(), std::future::ready(Ok(wrote)).boxed().shared());
+            }
+        }
+        let reuse = cached.is_some() && evidence.facts.sender == Sender::Unknown;
+        if reuse || !evidence.mail.signals.bulk() && decide(potential, &evidence).skips_inbox {
+            let lookup = lookups()
                 .entry(from.clone())
                 .or_insert_with(|| async move { gmail.wrote_to(&from).await }.boxed().shared())
                 .clone();
-            if lookup.await.map_err(Failure::Gmail)? {
+            let _ = lookup.await;
+            let latest = lookups()[&evidence.mail.from_address].clone();
+            if latest.await.map_err(Failure::Gmail)? {
                 evidence.facts.sender = Sender::Correspondent;
             }
         }
         apply(config, evidence, Some(clef), tokens).await
     });
-    gather(decided, until).await
+    gather(decided, until, |mail| {
+        if options.stream {
+            println!("{}", json!({"mail": mail}));
+        }
+    })
+    .await
 }
