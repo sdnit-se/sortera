@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
+use futures_util::future::{BoxFuture, FutureExt, Shared};
+use futures_util::stream::FuturesOrdered;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -174,28 +177,38 @@ const GIVE_UP_AFTER: usize = 5;
 
 async fn gather<T>(
     tasks: impl Stream<Item = impl Future<Output = Result<T, Failure>>>,
-    lenient: bool,
+    until: Option<Instant>,
 ) -> Result<Vec<T>, Failure> {
-    let mut running = std::pin::pin!(tasks.buffered(AT_ONCE));
-    let (mut done, mut first, mut in_a_row) = (Vec::new(), None, 0);
-    while let Some(result) = running.next().await {
-        match result {
-            Ok(value) => {
+    let mut tasks = std::pin::pin!(tasks.fuse());
+    let mut running = FuturesOrdered::new();
+    let (mut done, mut first, mut in_a_row, mut stop) = (Vec::new(), None, 0, false);
+    loop {
+        while !stop && running.len() < AT_ONCE {
+            stop = until.is_some_and(|until| Instant::now() > until);
+            match tasks.next().await {
+                Some(task) if !stop => running.push_back(task),
+                _ => break,
+            }
+        }
+        match running.next().await {
+            Some(Ok(value)) => {
                 done.push(value);
                 in_a_row = 0;
             }
-            Err(failure) => {
+            Some(Err(failure)) => {
                 tracing::warn!(reason = failure.reason(), "mail left out");
                 first.get_or_insert(failure);
                 in_a_row += 1;
-                if !lenient || in_a_row == GIVE_UP_AFTER {
+                if until.is_none() {
                     break;
                 }
+                stop |= in_a_row == GIVE_UP_AFTER;
             }
+            None => break,
         }
     }
     match first {
-        Some(first) if !lenient || done.is_empty() => Err(first),
+        Some(first) if until.is_none() || done.is_empty() => Err(first),
         _ => Ok(done),
     }
 }
@@ -232,16 +245,18 @@ async fn classify(
     inbox_only: bool,
 ) -> Result<Vec<Previewed>, Failure> {
     let Mailbox { gmail, clef, crm } = mailbox;
+    let until = (!inbox_only).then(|| Instant::now() + gmail.pace.patience);
     let read = stream::iter(ids)
         .map(|id| async move { gmail.mail(&id, me, inbox_only).await.map_err(Failure::Gmail) });
-    let mails: Vec<Mail> = gather(read, !inbox_only).await?.into_iter().flatten().collect();
+    let mails: Vec<Mail> = gather(read, until).await?.into_iter().flatten().collect();
     if mails.is_empty() {
         return Ok(vec![]);
     }
     let senders: Vec<_> = mails.iter().map(|mail| mail.from_address.as_str()).collect();
     let known = &crm.facts(&senders).await?;
     let potential = &Config::archive_preview();
-    let written = &Mutex::new(HashMap::<String, bool>::new());
+    type Lookup<'a> = Shared<BoxFuture<'a, Result<bool, GmailError>>>;
+    let written = &Mutex::new(HashMap::<String, Lookup>::new());
     let decided = stream::iter(mails).map(|mail| async move {
         let facts = known.get(&mail.from_address).cloned().unwrap_or_default();
         let settled = settle(&mail, &facts);
@@ -252,18 +267,18 @@ async fn classify(
         let mut evidence =
             Evidence { mail, facts, model: config.model, seen, answers: Default::default() };
         if !evidence.mail.signals.bulk() && decide(potential, &evidence).skips_inbox {
-            let from = &evidence.mail.from_address;
-            let known = written.lock().unwrap_or_else(PoisonError::into_inner).get(from).copied();
-            let wrote = match known {
-                Some(wrote) => wrote,
-                None => gmail.wrote_to(from).await.map_err(Failure::Gmail)?,
-            };
-            written.lock().unwrap_or_else(PoisonError::into_inner).insert(from.clone(), wrote);
-            if wrote {
+            let from = evidence.mail.from_address.clone();
+            let lookup = written
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(from.clone())
+                .or_insert_with(|| async move { gmail.wrote_to(&from).await }.boxed().shared())
+                .clone();
+            if lookup.await.map_err(Failure::Gmail)? {
                 evidence.facts.sender = Sender::Correspondent;
             }
         }
         apply(config, evidence, Some(clef), tokens).await
     });
-    gather(decided, !inbox_only).await
+    gather(decided, until).await
 }

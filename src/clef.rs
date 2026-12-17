@@ -229,12 +229,13 @@ impl Clef {
         let post = || self.http.post(&url).bearer_auth(&self.token).json(&body);
         let used_up = |status: u16, body: &str| status == 429 && body.contains("\"code\":4006");
         let retry = |status, body: &str| pace::busy(status) && !used_up(status, body);
-        let text = pace::send(self.pace, post, retry).await.map_err(|stopped| match stopped {
-            Stopped::Unreachable => ClefError::Unreachable,
-            Stopped::Status(429, body) if used_up(429, &body) => ClefError::AllowanceUsedUp,
-            Stopped::Status(429, _) => ClefError::RateLimited,
-            Stopped::Status(status, _) => ClefError::Refused(status),
-        })?;
+        let text =
+            pace::send(self.pace, None, post, retry).await.map_err(|stopped| match stopped {
+                Stopped::Unreachable => ClefError::Unreachable,
+                Stopped::Status(429, body) if used_up(429, &body) => ClefError::AllowanceUsedUp,
+                Stopped::Status(429, _) => ClefError::RateLimited,
+                Stopped::Status(status, _) => ClefError::Refused(status),
+            })?;
         serde_json::from_str::<Envelope<T>>(&text)
             .ok()
             .and_then(|envelope| envelope.result)

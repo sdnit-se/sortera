@@ -159,7 +159,12 @@ impl Fake {
 
 pub fn mailbox(url: &str) -> Mailbox {
     let http = reqwest::Client::new();
-    let pace = Pace { tries: 3, base: Duration::from_millis(1), gap: Duration::ZERO };
+    let pace = Pace {
+        tries: 3,
+        base: Duration::from_millis(1),
+        gap: Duration::ZERO,
+        patience: Duration::from_secs(45),
+    };
     Mailbox {
         gmail: Gmail {
             http: http.clone(),
