@@ -136,7 +136,12 @@ async fn review() -> Result<(), String> {
             .into_iter()
             .map(|m| {
                 json!({
-                    "id": m.id, "labels": m.decision.labels, "skipsInbox": m.decision.skips_inbox
+                    "id": m.id,
+                    "labels": m.decision.labels,
+                    "skipsInbox": m.decision.skips_inbox,
+                    "held": m.decision.held,
+                    "why": m.decision.why,
+                    "facts": { "sender": m.evidence.facts.sender }
                 })
             })
             .collect();
