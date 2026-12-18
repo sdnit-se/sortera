@@ -70,9 +70,18 @@ async fn review_checks_the_account_and_only_decides_new_inbox_arrivals_with_the_
         {"key":"moten","name":"Meetings","on":true,"action":"skipInbox","when":[{"field":"subject","contains":"december"}]},
         {"key":"kunder","name":"Customers","on":true,"action":"skipInbox","when":[{"field":"subject","contains":"december"}]}
     ]});
+    let arrived = run(&url, "review", input.clone()).await;
+    assert_eq!(arrived["historyId"], "20");
     assert_eq!(
-        run(&url, "review", input.clone()).await,
-        json!({"historyId":"20","mails":[{"id":"n1","labels":["moten","project"],"skipsInbox":true}]})
+        arrived["mails"],
+        json!([{
+            "id": "n1",
+            "labels": ["moten", "project"],
+            "skipsInbox": true,
+            "held": null,
+            "why": { "who": "vendor", "what": "newsletter", "by": { "moten": "rule", "project": "rule" } },
+            "facts": { "sender": "unknown" }
+        }])
     );
     input["since"] = json!("2");
     let expired = invoke(&url, "review", input).await;
