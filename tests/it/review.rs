@@ -844,7 +844,35 @@ async fn group_relayed_mail_on_own_domain_is_not_treated_as_a_colleague() {
         stays: false,
         written: false,
     };
-    let fake = Fake::new(vec![pitch_via_group, colleague_on_group, self_unsub, direct_with_orig]);
+    let internal_rewritten = crate::fake::Fixture {
+        id: "internal-via-group".into(),
+        expect: None,
+        from: r#""Anna via hello" <hello@shebang.se>"#.into(),
+        to: Some("hello@shebang.se".into()),
+        cc: None,
+        subject: "Update from alias domain".into(),
+        text: "Internal summary for everyone".into(),
+        headers: [
+            ("List-Id".into(), "<hello.shebang.se>".into()),
+            ("X-Original-Sender".into(), "anna@sdnit.se".into()),
+        ]
+        .into(),
+        labels: Some(vec!["INBOX".into()]),
+        crm: None,
+        stays: false,
+        written: false,
+    };
+    let mut fake = Fake::new(vec![
+        pitch_via_group,
+        colleague_on_group,
+        self_unsub,
+        direct_with_orig,
+        internal_rewritten,
+    ]);
+    fake.aliases = Some(vec![
+        json!({"sendAsEmail": ME, "isPrimary": true, "isDefault": true}),
+        json!({"sendAsEmail": "erik.lund@sdnit.se", "verificationStatus": "accepted"}),
+    ]);
     let url = fake.clone().serve().await;
     let stale_colleague = json!({
         "via-pitch": {
@@ -868,7 +896,7 @@ async fn group_relayed_mail_on_own_domain_is_not_treated_as_a_colleague() {
     assert_eq!(row("via-pitch")["evidence"]["mail"]["signals"]["from_own_domain"], false);
     assert_eq!(row("via-pitch")["labels"], json!(["saljmail"]));
     assert_ne!(row("via-pitch")["why"]["who"], json!("colleague"));
-    for internal in ["colleague-on-group", "self-unsub", "direct-orig"] {
+    for internal in ["colleague-on-group", "self-unsub", "direct-orig", "internal-via-group"] {
         assert_eq!(
             row(internal)["evidence"]["mail"]["signals"]["from_own_domain"],
             true,
@@ -877,6 +905,9 @@ async fn group_relayed_mail_on_own_domain_is_not_treated_as_a_colleague() {
         assert_eq!(row(internal)["why"]["who"], json!("colleague"), "{internal}");
         assert_eq!(row(internal)["skipsInbox"], false, "{internal}");
     }
+    let org_subdomain =
+        sortera::defaults::Identity::from_addresses("erik@live.sdnit.se".into(), []);
+    assert!(org_subdomain.own_domain("colleague@live.sdnit.se"));
 }
 
 #[tokio::test]

@@ -199,9 +199,12 @@ fn to_mail(message: Message, me: &Identity) -> Result<Mail, GmailError> {
     let list = !list_id.is_empty()
         || !header("list-unsubscribe").is_empty()
         || ["bulk", "list", "junk"].iter().any(|mark| precedence.contains(mark));
+    let orig = addresses(header("x-original-sender"));
+    let internal_orig = !orig.is_empty() && orig.iter().all(|a| me.own_domain(a));
     let relayed = !from_address.is_empty()
         && !list_id.is_empty()
-        && (addresses(header("x-original-sender")).iter().any(|a| a != &from_address)
+        && !internal_orig
+        && (orig.iter().any(|a| a != &from_address)
             || from_name.to_lowercase().contains(" via ")
             || list_matches(list_id, &from_address));
     let signals = Signals {

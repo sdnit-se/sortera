@@ -148,6 +148,7 @@ const PUBLIC_DOMAINS: &[&str] = &[
     "protonmail.com",
     "pm.me",
     "aol.com",
+    "myyahoo.com",
     "hey.com",
     "zoho.com",
     "yandex.com",
@@ -168,9 +169,29 @@ const PUBLIC_DOMAINS: &[&str] = &[
 
 fn is_public_domain(domain: &str) -> bool {
     PUBLIC_DOMAINS.contains(&domain)
-        || ["hotmail.", "outlook.", "live.", "yahoo.", "gmx.", "fastmail."]
-            .iter()
-            .any(|prefix| domain.starts_with(prefix))
+        || domain.split_once('.').is_some_and(|(host, tld)| {
+            matches!(host, "hotmail" | "outlook" | "live" | "yahoo" | "gmx" | "fastmail")
+                && matches!(
+                    tld,
+                    "com"
+                        | "net"
+                        | "fm"
+                        | "se"
+                        | "co.uk"
+                        | "de"
+                        | "fr"
+                        | "it"
+                        | "es"
+                        | "nl"
+                        | "no"
+                        | "dk"
+                        | "fi"
+                        | "at"
+                        | "ch"
+                        | "ca"
+                        | "co.jp"
+                )
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
