@@ -11,7 +11,8 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::clef::{Clef, ClefError};
 use crate::domain::{
-    Action, Config, Decision, Evidence, Facts, Label, Mail, Model, Seen, Sender, decide, settle,
+    Action, Config, Decision, Evidence, Facts, Label, Mail, Model, Seen, Sender, Who, decide,
+    settle,
 };
 use crate::gmail::{Gmail, GmailError, Identity};
 
@@ -361,19 +362,18 @@ async fn classify(
             known.get(&mail.from_address).cloned()
         }
         .unwrap_or_default();
-        let answer = options
-            .known
-            .get(&mail.id)
-            .and_then(|v| Answer::deserialize(v).ok())
-            .filter(|a| a.model == config.model && !facts.from_the_caller());
         let settled = settle(&mail, &facts);
-        let cached = answer.as_ref().map(|a| a.seen);
-        let (seen, tokens) = match settled.decided().or(cached) {
+        let answer =
+            options.known.get(&mail.id).and_then(|v| Answer::deserialize(v).ok()).filter(|a| {
+                a.model == config.model
+                    && !facts.from_the_caller()
+                    && (a.seen.who != Who::Colleague || settled.who == Some(Who::Colleague))
+            });
+        let (seen, tokens) = match settled.decided().or(answer.as_ref().map(|a| a.seen)) {
             Some(seen) => (settled.who.map_or(seen, |who| Seen { who, p_who: 1.0, ..seen }), 0),
             None => clef.ask(config.model, &mail, &facts, settled).await.map_err(Failure::Clef)?,
         };
-        let wrote = answer.as_ref().is_some_and(|a| a.wrote);
-        let answers = answer.map(|a| a.answers).unwrap_or_default();
+        let (wrote, answers) = answer.map_or((false, Default::default()), |a| (a.wrote, a.answers));
         let mut evidence = Evidence { mail, facts, model: config.model, seen, answers };
         if wrote && evidence.facts.sender == Sender::Unknown {
             evidence.facts.sender = Sender::Correspondent;

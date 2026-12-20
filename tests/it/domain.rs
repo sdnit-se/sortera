@@ -345,6 +345,8 @@ fn a_non_bulk_borderline_newsletter_from_a_known_customer_stays_kunder() {
     assert_eq!(decide(&config, &direct, &customer, borderline).labels, ["kunder"]);
     let bulk_newsletter = mail(BULK);
     assert_eq!(decide(&config, &bulk_newsletter, &customer, borderline).labels, ["nyhetsbrev"]);
+    let bulk_low_many = Seen { many: 0.1, ..borderline };
+    assert_eq!(decide(&config, &bulk_newsletter, &customer, bulk_low_many).labels, ["nyhetsbrev"]);
 }
 
 #[test]

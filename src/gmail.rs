@@ -1,6 +1,7 @@
 use serde::{Deserialize, de::DeserializeOwned};
 
 pub use crate::defaults::Identity;
+use crate::defaults::list_matches;
 use crate::domain::{Mail, Signals, ToMe};
 use crate::pace::{self, Pace, Slot, Stopped};
 
@@ -57,8 +58,7 @@ struct SendAs {
     send_as_email: String,
     #[serde(default)]
     is_primary: bool,
-    #[serde(default)]
-    is_default: bool,
+    treat_as_alias: Option<bool>,
     verification_status: Option<String>,
 }
 
@@ -182,13 +182,6 @@ fn no_reply(address: &str) -> bool {
         .any(|mark| local.contains(mark))
 }
 
-fn list_matches(list_id: &str, address: &str) -> bool {
-    address.split_once('@').is_some_and(|(local, domain)| {
-        let expected = format!("{local}.{domain}");
-        list_id.to_lowercase().split(['<', '>', ' ', '\t', ',', ';']).any(|part| part == expected)
-    })
-}
-
 fn to_mail(message: Message, me: &Identity) -> Result<Mail, GmailError> {
     let header = |name: &str| {
         message
@@ -207,12 +200,10 @@ fn to_mail(message: Message, me: &Identity) -> Result<Mail, GmailError> {
         || !header("list-unsubscribe").is_empty()
         || ["bulk", "list", "junk"].iter().any(|mark| precedence.contains(mark));
     let relayed = !from_address.is_empty()
+        && !list_id.is_empty()
         && (addresses(header("x-original-sender")).iter().any(|a| a != &from_address)
-            || (list
-                && (from_name.to_lowercase().contains(" via ")
-                    || list_matches(list_id, &from_address)
-                    || to.contains(&from_address)
-                    || cc.contains(&from_address))));
+            || from_name.to_lowercase().contains(" via ")
+            || list_matches(list_id, &from_address));
     let signals = Signals {
         list,
         automated: !["", "no"].contains(&lower("auto-submitted").as_str()),
@@ -307,7 +298,8 @@ impl Gmail {
         let primary = self.me().await?;
         let url = format!("{}/settings/sendAs", self.base);
         let once = Pace { tries: 1, ..self.pace };
-        let req = || self.http.get(&url).bearer_auth(&self.token);
+        let cap = std::time::Duration::from_secs(3);
+        let req = || self.http.get(&url).bearer_auth(&self.token).timeout(cap);
         let aliases: Vec<_> = pace::send(once, Some(&self.slot), req, |_, _| false)
             .await
             .ok()
@@ -317,8 +309,8 @@ impl Gmail {
                     .into_iter()
                     .filter(|e| {
                         e.is_primary
-                            || e.is_default
-                            || matches!(e.verification_status.as_deref(), None | Some("accepted"))
+                            || (e.treat_as_alias != Some(false)
+                                && e.verification_status.as_deref() == Some("accepted"))
                     })
                     .map(|e| e.send_as_email)
                     .collect()

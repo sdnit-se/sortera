@@ -141,34 +141,23 @@ pub fn settings<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Label>
 const PUBLIC_DOMAINS: &[&str] = &[
     "gmail.com",
     "googlemail.com",
-    "outlook.com",
-    "outlook.se",
-    "hotmail.com",
-    "hotmail.se",
-    "live.com",
-    "live.se",
     "icloud.com",
     "me.com",
     "mac.com",
-    "yahoo.com",
-    "yahoo.se",
-    "yahoo.co.uk",
     "proton.me",
     "protonmail.com",
     "pm.me",
-    "fastmail.com",
     "aol.com",
     "hey.com",
-    "gmx.com",
-    "gmx.de",
-    "gmx.net",
     "zoho.com",
     "yandex.com",
+    "yandex.ru",
     "mail.com",
     "msn.com",
     "comcast.net",
     "tuta.com",
     "tutanota.com",
+    "web.de",
     "telia.com",
     "telia.se",
     "bredband.net",
@@ -176,6 +165,13 @@ const PUBLIC_DOMAINS: &[&str] = &[
     "bahnhof.se",
     "spray.se",
 ];
+
+fn is_public_domain(domain: &str) -> bool {
+    PUBLIC_DOMAINS.contains(&domain)
+        || ["hotmail.", "outlook.", "live.", "yahoo.", "gmx.", "fastmail."]
+            .iter()
+            .any(|prefix| domain.starts_with(prefix))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -189,8 +185,12 @@ impl Identity {
         let primary = primary.trim().to_lowercase();
         let mut addresses = vec![primary.clone()];
         for alias in aliases.into_iter().map(|a| a.trim().to_lowercase()) {
-            let ok = alias.find('@').is_some_and(|i| i > 0 && i < alias.len() - 1)
-                && !alias.contains(char::is_whitespace);
+            let ok = alias.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && domain.contains('.')
+            }) && !alias.contains(char::is_whitespace);
             if ok && !addresses.contains(&alias) {
                 addresses.push(alias);
             }
@@ -198,7 +198,7 @@ impl Identity {
         let mut domains = Vec::new();
         for domain in addresses.iter().filter_map(|a| a.split('@').nth(1)) {
             if !domain.is_empty()
-                && !PUBLIC_DOMAINS.contains(&domain)
+                && !is_public_domain(domain)
                 && !domains.iter().any(|d| d == domain)
             {
                 domains.push(domain.to_owned());
@@ -214,6 +214,24 @@ impl Identity {
     pub fn own_domain(&self, address: &str) -> bool {
         address.split('@').nth(1).is_some_and(|d| self.domains.iter().any(|own| own == d))
     }
+}
+
+pub fn list_matches(list_id: &str, address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    let Some(start) = list_id.rfind('<') else {
+        return false;
+    };
+    let Some(end) = list_id[start + 1..].find('>') else {
+        return false;
+    };
+    let id: String = list_id[start + 1..start + 1 + end]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    id == format!("{local}.{domain}")
 }
 
 impl Config {

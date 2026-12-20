@@ -315,7 +315,8 @@ pub fn decide(config: &Config, evidence: &Evidence) -> Decision {
     } else {
         let floor = match seen.what {
             _ if backed => limits.backed,
-            What::Assignment | What::Newsletter if who == Some(Who::Customer) => limits.clear,
+            What::Assignment if who == Some(Who::Customer) => limits.clear,
+            What::Newsletter if !bulk && who == Some(Who::Customer) => limits.clear,
             _ => limits.what,
         };
         (seen.p_what >= floor).then_some(seen.what)

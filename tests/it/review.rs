@@ -719,10 +719,26 @@ async fn send_as_aliases_count_as_direct_and_own_domain_without_trusting_public_
         to: Some("erik@pending.example".into()),
         ..base()
     };
+    let to_missing_status = crate::fake::Fixture {
+        id: "missing-status".into(),
+        to: Some("erik@unverified.example".into()),
+        ..base()
+    };
+    let to_non_alias = crate::fake::Fixture {
+        id: "non-alias".into(),
+        to: Some("desk@shared.example".into()),
+        ..base()
+    };
+    let from_uk_hotmail = crate::fake::Fixture {
+        id: "hotmail-uk".into(),
+        from: "Stranger <other@hotmail.co.uk>".into(),
+        to: Some("erik@hotmail.co.uk".into()),
+        ..base()
+    };
     let to_group_in_send_as = crate::fake::Fixture {
         id: "group-alias".into(),
         to: Some("hello@sdnit.se".into()),
-        headers: [("List-Id".into(), "<hello.sdnit.se>".into())].into(),
+        headers: [("List-Id".into(), "\"Team\" <hello.\n sdnit.se>".into())].into(),
         ..base()
     };
     let mut fake = Fake::new(vec![
@@ -731,13 +747,20 @@ async fn send_as_aliases_count_as_direct_and_own_domain_without_trusting_public_
         from_alias_domain,
         from_gmail,
         to_pending,
+        to_missing_status,
+        to_non_alias,
+        from_uk_hotmail,
         to_group_in_send_as,
     ]);
     fake.aliases = Some(vec![
         json!({"sendAsEmail": ME, "isPrimary": true, "isDefault": true}),
         json!({"sendAsEmail": "erik.lund@sdnit.se", "verificationStatus": "accepted"}),
         json!({"sendAsEmail": "erik.personal@gmail.com", "verificationStatus": "accepted"}),
-        json!({"sendAsEmail": "erik@pending.example", "verificationStatus": "pending"}),
+        json!({"sendAsEmail": "erik@hotmail.co.uk", "verificationStatus": "accepted"}),
+        json!({"sendAsEmail": "erik@pending.example", "isDefault": true, "verificationStatus": "pending"}),
+        json!({"sendAsEmail": "erik@unverified.example"}),
+        json!({"sendAsEmail": "desk@shared.example", "treatAsAlias": false, "verificationStatus": "accepted"}),
+        json!({"sendAsEmail": "bad@extra@domain.example", "verificationStatus": "accepted"}),
         json!({"sendAsEmail": "hello@sdnit.se", "verificationStatus": "accepted"}),
     ]);
     let url = fake.serve().await;
@@ -751,7 +774,11 @@ async fn send_as_aliases_count_as_direct_and_own_domain_without_trusting_public_
     assert_eq!(mail("colleague-alias")["signals"]["from_own_domain"], true);
     assert_eq!(mail("stranger-gmail")["to_me"], "direct");
     assert_eq!(mail("stranger-gmail")["signals"]["from_own_domain"], false);
+    assert_eq!(mail("hotmail-uk")["to_me"], "direct");
+    assert_eq!(mail("hotmail-uk")["signals"]["from_own_domain"], false);
     assert_eq!(mail("pending-to")["to_me"], "list");
+    assert_eq!(mail("missing-status")["to_me"], "list");
+    assert_eq!(mail("non-alias")["to_me"], "list");
     assert_eq!(mail("group-alias")["to_me"], "list");
 }
 
@@ -779,25 +806,77 @@ async fn group_relayed_mail_on_own_domain_is_not_treated_as_a_colleague() {
         id: "colleague-on-group".into(),
         expect: None,
         from: "Daniel <daniel@shebang.se>".into(),
-        to: Some("hello@shebang.se".into()),
+        to: Some("hello@shebang.se, daniel@shebang.se".into()),
         cc: None,
         subject: "Internal note on hello".into(),
         text: "I took care of this".into(),
-        headers: [("List-Id".into(), "<hello.shebang.se>".into())].into(),
+        headers: [("List-Id".into(), "\"daniel.shebang.se\" <hello.shebang.se>".into())].into(),
         labels: Some(vec!["INBOX".into()]),
         crm: None,
         stays: false,
         written: false,
     };
-    let fake = Fake::new(vec![pitch_via_group, colleague_on_group]);
-    let url = fake.serve().await;
-    let out = run(&url, "review", json!({"account": ME, "accessToken": "fake"})).await;
+    let self_unsub = crate::fake::Fixture {
+        id: "self-unsub".into(),
+        expect: None,
+        from: "Daniel <daniel@shebang.se>".into(),
+        to: Some("daniel@shebang.se".into()),
+        cc: None,
+        subject: "Draft reminder".into(),
+        text: "Note to self".into(),
+        headers: [("List-Unsubscribe".into(), "<mailto:unsub@shebang.se>".into())].into(),
+        labels: Some(vec!["INBOX".into()]),
+        crm: None,
+        stays: false,
+        written: false,
+    };
+    let direct_with_orig = crate::fake::Fixture {
+        id: "direct-orig".into(),
+        expect: None,
+        from: "Daniel <daniel@shebang.se>".into(),
+        to: Some(ME.into()),
+        cc: None,
+        subject: "Direct note".into(),
+        text: "Sent via another header".into(),
+        headers: [("X-Original-Sender".into(), "alias@other.example".into())].into(),
+        labels: Some(vec!["INBOX".into()]),
+        crm: None,
+        stays: false,
+        written: false,
+    };
+    let fake = Fake::new(vec![pitch_via_group, colleague_on_group, self_unsub, direct_with_orig]);
+    let url = fake.clone().serve().await;
+    let stale_colleague = json!({
+        "via-pitch": {
+            "model": "clef",
+            "answers": {},
+            "wrote": false,
+            "seen": {
+                "who": "colleague", "p_who": 1.0,
+                "what": "pitch", "p_what": 0.95,
+                "needs_me": 0.1, "now": 0.02, "money": 0.02, "recruiting": 0.02, "many": 0.1
+            }
+        }
+    });
+    let out = run(
+        &url,
+        "review",
+        json!({"account": ME, "accessToken": "fake", "known": stale_colleague}),
+    )
+    .await;
     let row = |id: &str| out["mails"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
     assert_eq!(row("via-pitch")["evidence"]["mail"]["signals"]["from_own_domain"], false);
     assert_eq!(row("via-pitch")["labels"], json!(["saljmail"]));
     assert_ne!(row("via-pitch")["why"]["who"], json!("colleague"));
-    assert_eq!(row("colleague-on-group")["evidence"]["mail"]["signals"]["from_own_domain"], true);
-    assert_eq!(row("colleague-on-group")["why"]["who"], json!("colleague"));
+    for internal in ["colleague-on-group", "self-unsub", "direct-orig"] {
+        assert_eq!(
+            row(internal)["evidence"]["mail"]["signals"]["from_own_domain"],
+            true,
+            "{internal}"
+        );
+        assert_eq!(row(internal)["why"]["who"], json!("colleague"), "{internal}");
+        assert_eq!(row(internal)["skipsInbox"], false, "{internal}");
+    }
 }
 
 #[tokio::test]
