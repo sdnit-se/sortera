@@ -175,9 +175,13 @@ fn is_public_domain(domain: &str) -> bool {
                     tld,
                     "com"
                         | "net"
+                        | "org"
                         | "fm"
+                        | "us"
+                        | "uk"
                         | "se"
                         | "co.uk"
+                        | "com.au"
                         | "de"
                         | "fr"
                         | "it"
@@ -190,6 +194,13 @@ fn is_public_domain(domain: &str) -> bool {
                         | "ch"
                         | "ca"
                         | "co.jp"
+                        | "jp"
+                        | "cn"
+                        | "im"
+                        | "in"
+                        | "mx"
+                        | "to"
+                        | "tw"
                 )
         })
 }

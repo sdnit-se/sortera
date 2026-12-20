@@ -908,6 +908,18 @@ async fn group_relayed_mail_on_own_domain_is_not_treated_as_a_colleague() {
     let org_subdomain =
         sortera::defaults::Identity::from_addresses("erik@live.sdnit.se".into(), []);
     assert!(org_subdomain.own_domain("colleague@live.sdnit.se"));
+    for public in [
+        "erik@fastmail.org",
+        "erik@fastmail.com.au",
+        "erik@fastmail.us",
+        "erik@fastmail.im",
+        "erik@fastmail.to",
+    ] {
+        let id = sortera::defaults::Identity::from_addresses(ME.into(), [public.into()]);
+        assert!(id.owns(public), "{public}");
+        let stranger = format!("stranger@{}", public.split('@').nth(1).unwrap());
+        assert!(!id.own_domain(&stranger), "{stranger}");
+    }
 }
 
 #[tokio::test]
