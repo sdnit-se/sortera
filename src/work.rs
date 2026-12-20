@@ -11,9 +11,10 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::clef::{Clef, ClefError};
 use crate::domain::{
-    Action, Config, Decision, Evidence, Facts, Label, Mail, Model, Seen, Sender, decide, settle,
+    Action, Config, Decision, Evidence, Facts, Label, Mail, Model, Seen, Sender, Who, decide,
+    settle,
 };
-use crate::gmail::{Gmail, GmailError};
+use crate::gmail::{Gmail, GmailError, Identity};
 
 pub struct Crm {
     pub http: reqwest::Client,
@@ -293,7 +294,7 @@ pub async fn read(
 ) -> Result<(Vec<Previewed>, usize), Failure> {
     let started = Instant::now();
     let halfway = Some(started + mailbox.gmail.pace.patience / 2);
-    let me = by(halfway, mailbox.gmail.me().map_err(Failure::Gmail)).await?;
+    let me = by(halfway, mailbox.gmail.identity().map_err(Failure::Gmail)).await?;
     if options.stream {
         println!("{}", json!({"labels": Review::new(config.clone(), vec![], 0).labels}));
     }
@@ -318,7 +319,7 @@ pub async fn arrivals(
     config: &Config,
     since: &str,
 ) -> Result<(Vec<Previewed>, String), Failure> {
-    let me = mailbox.gmail.me().await.map_err(Failure::Gmail)?;
+    let me = mailbox.gmail.identity().await.map_err(Failure::Gmail)?;
     let (ids, cursor) = mailbox.gmail.arrivals(since).await.map_err(Failure::Gmail)?;
     let mails = classify(mailbox, config, &me, ids, None, &Options::default()).await?;
     Ok((mails, cursor))
@@ -327,7 +328,7 @@ pub async fn arrivals(
 async fn classify(
     mailbox: &Mailbox,
     config: &Config,
-    me: &str,
+    me: &Identity,
     ids: Vec<String>,
     preview_from: Option<Instant>,
     options: &Options,
@@ -361,19 +362,18 @@ async fn classify(
             known.get(&mail.from_address).cloned()
         }
         .unwrap_or_default();
-        let answer = options
-            .known
-            .get(&mail.id)
-            .and_then(|v| Answer::deserialize(v).ok())
-            .filter(|a| a.model == config.model && !facts.from_the_caller());
         let settled = settle(&mail, &facts);
-        let cached = answer.as_ref().map(|a| a.seen);
-        let (seen, tokens) = match settled.decided().or(cached) {
+        let answer =
+            options.known.get(&mail.id).and_then(|v| Answer::deserialize(v).ok()).filter(|a| {
+                a.model == config.model
+                    && !facts.from_the_caller()
+                    && (a.seen.who != Who::Colleague || settled.who == Some(Who::Colleague))
+            });
+        let (seen, tokens) = match settled.decided().or(answer.as_ref().map(|a| a.seen)) {
             Some(seen) => (settled.who.map_or(seen, |who| Seen { who, p_who: 1.0, ..seen }), 0),
             None => clef.ask(config.model, &mail, &facts, settled).await.map_err(Failure::Clef)?,
         };
-        let wrote = answer.as_ref().is_some_and(|a| a.wrote);
-        let answers = answer.map(|a| a.answers).unwrap_or_default();
+        let (wrote, answers) = answer.map_or((false, Default::default()), |a| (a.wrote, a.answers));
         let mut evidence = Evidence { mail, facts, model: config.model, seen, answers };
         if wrote && evidence.facts.sender == Sender::Unknown {
             evidence.facts.sender = Sender::Correspondent;

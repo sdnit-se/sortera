@@ -25,7 +25,7 @@ fn none(marks: &[&str], why: &str, keep: impl Fn(&str) -> bool) {
 #[test]
 fn the_source_cannot_change_send_or_delete_mail_or_read_a_mail_body() {
     let paths = [
-        "/send",
+        "/messages/send",
         "/drafts",
         "/trash",
         "/modify",

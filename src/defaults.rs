@@ -6,9 +6,10 @@ pub fn kind(who: Option<Who>, what: Option<What>) -> Option<Option<&'static str>
         (_, Some(What::Invoice)) => Some("ekonomi"),
         (_, Some(What::Meeting)) => Some("moten"),
         (Some(Who::Colleague), Some(What::Profile)) => Some("kandidater"),
+        (Some(Who::Colleague), Some(What::Notification)) => Some("aviseringar"),
+        (Some(Who::Colleague), _) => None,
         (_, Some(What::Newsletter)) => Some("nyhetsbrev"),
         (_, Some(What::Notification)) => Some("aviseringar"),
-        (Some(Who::Colleague), _) => None,
         (Some(Who::Customer), Some(What::Assignment)) => Some("uppdrag"),
         (Some(Who::Customer), _) => Some("kunder"),
         (Some(Who::Candidate), _) | (_, Some(What::Profile)) => Some("kandidater"),
@@ -135,6 +136,134 @@ pub fn settings<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Label>
     labels.extend(Config::default().labels.into_iter().filter(|l| !keys.contains(&l.key)));
     labels.sort_by_key(|l| l.built_in().is_none());
     Ok(labels)
+}
+
+const PUBLIC_DOMAINS: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "proton.me",
+    "protonmail.com",
+    "pm.me",
+    "aol.com",
+    "myyahoo.com",
+    "hey.com",
+    "zoho.com",
+    "yandex.com",
+    "yandex.ru",
+    "mail.com",
+    "msn.com",
+    "comcast.net",
+    "tuta.com",
+    "tutanota.com",
+    "web.de",
+    "telia.com",
+    "telia.se",
+    "bredband.net",
+    "comhem.net",
+    "bahnhof.se",
+    "spray.se",
+];
+
+fn is_public_domain(domain: &str) -> bool {
+    PUBLIC_DOMAINS.contains(&domain)
+        || domain.split_once('.').is_some_and(|(host, tld)| {
+            matches!(host, "hotmail" | "outlook" | "live" | "yahoo" | "gmx" | "fastmail")
+                && matches!(
+                    tld,
+                    "com"
+                        | "net"
+                        | "org"
+                        | "fm"
+                        | "us"
+                        | "uk"
+                        | "se"
+                        | "co.uk"
+                        | "com.au"
+                        | "de"
+                        | "fr"
+                        | "it"
+                        | "es"
+                        | "nl"
+                        | "no"
+                        | "dk"
+                        | "fi"
+                        | "at"
+                        | "ch"
+                        | "ca"
+                        | "co.jp"
+                        | "jp"
+                        | "cn"
+                        | "im"
+                        | "in"
+                        | "mx"
+                        | "to"
+                        | "tw"
+                )
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub primary: String,
+    pub addresses: Vec<String>,
+    pub domains: Vec<String>,
+}
+
+impl Identity {
+    pub fn from_addresses(primary: String, aliases: impl IntoIterator<Item = String>) -> Self {
+        let primary = primary.trim().to_lowercase();
+        let mut addresses = vec![primary.clone()];
+        for alias in aliases.into_iter().map(|a| a.trim().to_lowercase()) {
+            let ok = alias.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && domain.contains('.')
+            }) && !alias.contains(char::is_whitespace);
+            if ok && !addresses.contains(&alias) {
+                addresses.push(alias);
+            }
+        }
+        let mut domains = Vec::new();
+        for domain in addresses.iter().filter_map(|a| a.split('@').nth(1)) {
+            if !domain.is_empty()
+                && !is_public_domain(domain)
+                && !domains.iter().any(|d| d == domain)
+            {
+                domains.push(domain.to_owned());
+            }
+        }
+        Self { primary, addresses, domains }
+    }
+
+    pub fn owns(&self, address: &str) -> bool {
+        self.addresses.iter().any(|owned| owned == address)
+    }
+
+    pub fn own_domain(&self, address: &str) -> bool {
+        address.split('@').nth(1).is_some_and(|d| self.domains.iter().any(|own| own == d))
+    }
+}
+
+pub fn list_matches(list_id: &str, address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    let Some(start) = list_id.rfind('<') else {
+        return false;
+    };
+    let Some(end) = list_id[start + 1..].find('>') else {
+        return false;
+    };
+    let id: String = list_id[start + 1..start + 1 + end]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    id == format!("{local}.{domain}")
 }
 
 impl Config {
