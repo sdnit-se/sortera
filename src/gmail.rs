@@ -1,5 +1,6 @@
 use serde::{Deserialize, de::DeserializeOwned};
 
+pub use crate::defaults::Identity;
 use crate::domain::{Mail, Signals, ToMe};
 use crate::pace::{self, Pace, Slot, Stopped};
 
@@ -20,7 +21,7 @@ pub struct Gmail {
 
 pub const GOOGLE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 
-const HEADERS: [&str; 13] = [
+const HEADERS: [&str; 14] = [
     "From",
     "To",
     "Cc",
@@ -34,12 +35,31 @@ const HEADERS: [&str; 13] = [
     "Content-Type",
     "Content-Class",
     "Sender",
+    "X-Original-Sender",
 ];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
     email_address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendAsList {
+    #[serde(default)]
+    send_as: Vec<SendAs>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendAs {
+    send_as_email: String,
+    #[serde(default)]
+    is_primary: bool,
+    #[serde(default)]
+    is_default: bool,
+    verification_status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -162,37 +182,48 @@ fn no_reply(address: &str) -> bool {
         .any(|mark| local.contains(mark))
 }
 
-fn to_mail(message: Message, me: &str) -> Result<Mail, GmailError> {
+fn list_matches(list_id: &str, address: &str) -> bool {
+    address.split_once('@').is_some_and(|(local, domain)| {
+        let expected = format!("{local}.{domain}");
+        list_id.to_lowercase().split(['<', '>', ' ', '\t', ',', ';']).any(|part| part == expected)
+    })
+}
+
+fn to_mail(message: Message, me: &Identity) -> Result<Mail, GmailError> {
     let header = |name: &str| {
         message
             .payload
             .headers
             .iter()
-            .find(|header| header.name.eq_ignore_ascii_case(name))
-            .map_or("", |header| header.value.as_str())
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .map_or("", |h| h.value.as_str())
     };
     let lower = |name: &str| header(name).to_lowercase();
     let (from_name, from_address) =
         mailboxes(header("from")).into_iter().next().unwrap_or_default();
-    let to = addresses(header("to"));
-    let cc = addresses(header("cc"));
-    let own_domain =
-        me.split('@').nth(1).is_some_and(|domain| from_address.split('@').nth(1) == Some(domain));
-    let me = me.to_owned();
-    let precedence = lower("precedence");
-    let content = lower("content-type");
+    let (to, cc, list_id) = (addresses(header("to")), addresses(header("cc")), header("list-id"));
+    let (precedence, content) = (lower("precedence"), lower("content-type"));
+    let list = !list_id.is_empty()
+        || !header("list-unsubscribe").is_empty()
+        || ["bulk", "list", "junk"].iter().any(|mark| precedence.contains(mark));
+    let relayed = !from_address.is_empty()
+        && (addresses(header("x-original-sender")).iter().any(|a| a != &from_address)
+            || (list
+                && (from_name.to_lowercase().contains(" via ")
+                    || list_matches(list_id, &from_address)
+                    || to.contains(&from_address)
+                    || cc.contains(&from_address))));
     let signals = Signals {
-        list: !header("list-id").is_empty()
-            || !header("list-unsubscribe").is_empty()
-            || ["bulk", "list", "junk"].iter().any(|mark| precedence.contains(mark)),
+        list,
         automated: !["", "no"].contains(&lower("auto-submitted").as_str()),
         no_reply: no_reply(&from_address),
         calendar: content.contains("text/calendar")
             || content.contains(".ics")
             || lower("content-class").contains("calendarmessage")
             || addresses(header("sender")).contains(&"calendar-notification@google.com".to_owned()),
-        from_own_domain: own_domain,
+        from_own_domain: !relayed && me.own_domain(&from_address),
     };
+    let mine = |addr: &String| me.owns(addr) && !(list && list_matches(list_id, addr));
     let received = jiff::fmt::rfc2822::parse(header("date"))
         .ok()
         .map(|d| d.timestamp())
@@ -210,9 +241,9 @@ fn to_mail(message: Message, me: &str) -> Result<Mail, GmailError> {
             .flat_map(|h| addresses(&h.value))
             .collect(),
         from_name,
-        to_me: if to.contains(&me) {
+        to_me: if to.iter().any(mine) {
             ToMe::Direct
-        } else if cc.contains(&me) {
+        } else if cc.iter().any(mine) {
             ToMe::Cc
         } else {
             ToMe::List
@@ -272,6 +303,30 @@ impl Gmail {
         Ok(profile.email_address.to_lowercase())
     }
 
+    pub async fn identity(&self) -> Result<Identity, GmailError> {
+        let primary = self.me().await?;
+        let url = format!("{}/settings/sendAs", self.base);
+        let once = Pace { tries: 1, ..self.pace };
+        let req = || self.http.get(&url).bearer_auth(&self.token);
+        let aliases: Vec<_> = pace::send(once, Some(&self.slot), req, |_, _| false)
+            .await
+            .ok()
+            .and_then(|body| serde_json::from_str::<SendAsList>(&body).ok())
+            .map(|list| {
+                list.send_as
+                    .into_iter()
+                    .filter(|e| {
+                        e.is_primary
+                            || e.is_default
+                            || matches!(e.verification_status.as_deref(), None | Some("accepted"))
+                    })
+                    .map(|e| e.send_as_email)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Identity::from_addresses(primary, aliases))
+    }
+
     pub async fn recent(&self, limit: usize) -> Result<Vec<String>, GmailError> {
         let query = [("maxResults", &*limit.to_string()), ("q", "-in:sent -in:draft -in:chats")];
         let list: List = self.read("list", "/messages", &query).await?;
@@ -314,7 +369,7 @@ impl Gmail {
     pub async fn mail(
         &self,
         id: &str,
-        me: &str,
+        me: &Identity,
         inbox_only: bool,
     ) -> Result<Option<Mail>, GmailError> {
         let mut query = vec![("format", "metadata")];

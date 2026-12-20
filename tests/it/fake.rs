@@ -57,6 +57,8 @@ pub type Script = Arc<dyn Fn(&Value) -> (u16, Value) + Send + Sync>;
 pub struct Fake {
     pub fixtures: Arc<Vec<Fixture>>,
     pub script: Script,
+    pub aliases: Option<Vec<Value>>,
+    pub send_as_error: bool,
     pub broken: Option<Value>,
     pub gone: Vec<String>,
     pub delay: Option<String>,
@@ -128,6 +130,8 @@ impl Fake {
                 }
                 (200, given)
             }),
+            aliases: None,
+            send_as_error: false,
             broken: None,
             gone: vec![],
             delay: None,
@@ -244,6 +248,18 @@ async fn gmail(
     let found = |id: &str| fake.fixtures.iter().find(|fixture| fixture.id == id);
     match rest.as_str() {
         "profile" => (StatusCode::OK, Json(json!({ "emailAddress": ME }))),
+        "settings/sendAs" if fake.send_as_error => {
+            (StatusCode::FORBIDDEN, Json(json!({ "error": { "code": 403 } })))
+        }
+        "settings/sendAs" => match &fake.aliases {
+            Some(list) => (StatusCode::OK, Json(json!({ "sendAs": list }))),
+            None => (
+                StatusCode::OK,
+                Json(
+                    json!({ "sendAs": [{ "sendAsEmail": ME, "isPrimary": true, "isDefault": true }] }),
+                ),
+            ),
+        },
         "history"
             if values("startHistoryId") == ["10"]
                 && values("historyTypes") == ["messageAdded"]

@@ -107,7 +107,7 @@ fn who_sent_a_mail_and_what_it_is_give_its_label() {
         (Who::Stranger, What::Pitch, Some("saljmail")),
         (Who::Stranger, What::Conversation, None),
         (Who::Vendor, What::Conversation, None),
-        (Who::Colleague, What::Newsletter, Some("nyhetsbrev")),
+        (Who::Colleague, What::Newsletter, None),
         (Who::Colleague, What::Notification, Some("aviseringar")),
         (Who::Colleague, What::Pitch, None),
         (Who::Colleague, What::Meeting, Some("moten")),
@@ -159,20 +159,24 @@ fn headers_and_the_crm_settle_what_they_can() {
 fn bulk_mail_leaves_the_inbox_but_never_from_someone_the_crm_knows_or_in_a_reply() {
     let newsletter = saw(Who::Vendor, What::Newsletter);
     assert_eq!(outcome(BULK, &stranger(), newsletter, false), (Some(Action::SkipInbox), None));
-    for sender in [
-        Sender::Customer,
-        Sender::Prospect,
-        Sender::Candidate,
-        Sender::Partner,
-        Sender::Colleague,
-        Sender::Contact,
-    ] {
+    for sender in
+        [Sender::Customer, Sender::Prospect, Sender::Candidate, Sender::Partner, Sender::Contact]
+    {
         let facts = Facts { sender, company: None };
         let seen =
             Seen { who: settle(&mail(BULK), &facts).who.unwrap_or(Who::Vendor), ..newsletter };
         let expected = (Some(Action::Label), Some(Held::Known));
         assert_eq!(outcome(BULK, &facts, seen, false), expected, "{sender:?}");
     }
+    let colleague = Facts { sender: Sender::Colleague, company: None };
+    assert_eq!(
+        outcome(BULK, &colleague, saw(Who::Colleague, What::Newsletter), false),
+        (None, None)
+    );
+    assert_eq!(
+        outcome(BULK, &colleague, saw(Who::Colleague, What::Notification), false),
+        (Some(Action::Label), Some(Held::Known))
+    );
     assert_eq!(
         outcome(BULK, &stranger(), newsletter, true),
         (Some(Action::Label), Some(Held::Reply))
@@ -302,23 +306,45 @@ fn a_notice_that_asks_the_reader_personally_stays_and_one_about_activity_moves()
 
 #[test]
 fn mail_from_the_own_domain_gets_a_label_but_never_leaves_the_inbox_by_itself() {
-    for signals in [
-        Signals { from_own_domain: true, ..BULK },
-        Signals { automated: true, from_own_domain: true, ..BULK },
-    ] {
-        let own = mail(signals);
-        let who = settle(&own, &stranger()).who.unwrap();
-        for (what, label) in [(What::Newsletter, "nyhetsbrev"), (What::Notification, "aviseringar")]
-        {
-            let decision = decide(&Config::archive_preview(), &own, &stranger(), saw(who, what));
-            assert_eq!(
-                decision.labels.first().map(String::as_str),
-                Some(label),
-                "{who:?} {what:?}"
-            );
-            assert_eq!((decision.skips_inbox, decision.held), (false, Some(Held::Internal)));
-        }
+    let colleague = mail(Signals { from_own_domain: true, ..BULK });
+    let who = settle(&colleague, &stranger()).who.unwrap();
+    assert_eq!(who, Who::Colleague);
+    let internal_list =
+        decide(&Config::archive_preview(), &colleague, &stranger(), saw(who, What::Newsletter));
+    assert!(internal_list.labels.is_empty());
+    assert!(!internal_list.skips_inbox);
+    let colleague_notice =
+        decide(&Config::archive_preview(), &colleague, &stranger(), saw(who, What::Notification));
+    assert_eq!(colleague_notice.labels, ["aviseringar"]);
+    assert_eq!(
+        (colleague_notice.skips_inbox, colleague_notice.held),
+        (false, Some(Held::Internal))
+    );
+    let automated = mail(Signals { automated: true, from_own_domain: true, ..BULK });
+    let service = settle(&automated, &stranger()).who.unwrap();
+    assert_eq!(service, Who::Service);
+    for (what, label) in [(What::Newsletter, "nyhetsbrev"), (What::Notification, "aviseringar")] {
+        let decision =
+            decide(&Config::archive_preview(), &automated, &stranger(), saw(service, what));
+        assert_eq!(
+            decision.labels.first().map(String::as_str),
+            Some(label),
+            "{service:?} {what:?}"
+        );
+        assert_eq!((decision.skips_inbox, decision.held), (false, Some(Held::Internal)));
     }
+}
+
+#[test]
+fn a_non_bulk_borderline_newsletter_from_a_known_customer_stays_kunder() {
+    let config = Config::default();
+    let direct = mail(Signals::default());
+    let customer = Facts { sender: Sender::Customer, company: Some("Acuminor".into()) };
+    let borderline =
+        Seen { p_who: 1.0, p_what: 0.61, many: 0.72, ..saw(Who::Customer, What::Newsletter) };
+    assert_eq!(decide(&config, &direct, &customer, borderline).labels, ["kunder"]);
+    let bulk_newsletter = mail(BULK);
+    assert_eq!(decide(&config, &bulk_newsletter, &customer, borderline).labels, ["nyhetsbrev"]);
 }
 
 #[test]

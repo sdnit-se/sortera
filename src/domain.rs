@@ -305,7 +305,7 @@ pub fn decide(config: &Config, evidence: &Evidence) -> Decision {
     let bulk = mail.signals.bulk();
     let backed = match seen.what {
         What::Notification => seen.who == Who::Service,
-        What::Newsletter => seen.many >= limits.many,
+        What::Newsletter => seen.many >= limits.many && (bulk || who != Some(Who::Customer)),
         _ => false,
     };
     let what = if seen.money >= limits.money {
@@ -315,7 +315,7 @@ pub fn decide(config: &Config, evidence: &Evidence) -> Decision {
     } else {
         let floor = match seen.what {
             _ if backed => limits.backed,
-            What::Assignment if who == Some(Who::Customer) => limits.clear,
+            What::Assignment | What::Newsletter if who == Some(Who::Customer) => limits.clear,
             _ => limits.what,
         };
         (seen.p_what >= floor).then_some(seen.what)

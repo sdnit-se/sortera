@@ -37,7 +37,7 @@ async fn a_preview_decides_every_mail_reads_no_body_and_changes_nothing_in_gmail
         .count();
     assert!(sent > 0);
     assert!(mails.iter().all(|mail| !mail.decision.skips_inbox));
-    assert_eq!(calls.len(), 2 + fake.fixtures.len() + sent);
+    assert_eq!(calls.len(), 3 + fake.fixtures.len() + sent);
     assert!(calls.iter().all(|call| call.method == "GET"));
     assert!(calls.iter().all(|call| matches!(call.format.as_deref(), None | Some("metadata"))));
 }
@@ -474,7 +474,7 @@ async fn the_stream_paces_retries_and_reports_a_persistent_quota_limit_as_429() 
     let started = std::time::Instant::now();
     let error = read(&mailbox, &Config::default(), 1, &streaming()).await.unwrap_err();
     assert_eq!(error, Failure::Gmail(GmailError { op: "get", status: Some(429) }));
-    assert_eq!(fake.calls.lock().unwrap().len(), 5);
+    assert_eq!(fake.calls.lock().unwrap().len(), 6);
     assert!(started.elapsed() >= mailbox.gmail.pace.gap * 4);
 }
 

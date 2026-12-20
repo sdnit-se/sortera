@@ -83,9 +83,10 @@ async fn own(mailbox: &Mailbox, model: Model, fixtures: &[fake::Fixture]) {
         ("topic", "Electric cargo bikes, including pedal-assisted freight trikes."),
         ("event", "The Harbor Loop conference in May 2027, including planning and travel."),
     ];
+    let me = sortera::defaults::Identity::from_addresses(fake::ME.to_owned(), []);
     let mut scores = Vec::new();
     for fixture in fixtures {
-        let mail = mailbox.gmail.mail(&fixture.id, fake::ME, false).await.unwrap().unwrap();
+        let mail = mailbox.gmail.mail(&fixture.id, &me, false).await.unwrap().unwrap();
         let answers =
             mailbox.clef.descriptions(model, &mail, &labels.map(|(_, text)| text)).await.unwrap();
         for ((key, _), score) in labels.iter().zip(answers) {
